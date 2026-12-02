@@ -7,7 +7,7 @@
     "difference": "Only audit command changes to cargo run --manifest-path tools/Cargo.toml -p civ6-data-rs --bin sengoku-cascade-audit; main regenerates documentation."
   },
   "asset_interface": "Public asset_dependencies::{SEATS,art,city_names,feuds} ports consume JSON and extracted source constants; main assets worker can reuse these actual Rust helper APIs. unification::test_map_assets_from_schema(&rusqlite::Connection) copies only map schema and regenerates every row.",
-  "fixtures": "fixtures/game contains exact official source XML/SQL for deterministic Base+GatheringStorm validation on Ubuntu/Windows, with file hashes in fixtures/game-sources.json. No game process is started.",
+  "fixtures": "Official Base and Gathering Storm tests read a local installation via CIV6_INSTALL_DIR. fixtures/game-sources.json records the former fixture's source file inventory and hashes. No game process is started.",
   "live_gate": "Not run in this bounded task. Original Python remains until main completes cross-model review and live gate.",
   "cross_model_review": {
     "model": "gpt-6-luna",

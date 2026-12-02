@@ -1,6 +1,7 @@
 use civ6_lua_tests_rs::{exec, new_lua, read_repo};
 use mlua::Lua;
 const STAGING: &str = "poc/JAC_PoC_JapanMapScale/UI/JAC_JapanStagingRoom.lua";
+const MAIN_MENU: &str = "poc/JAC_PoC_JapanMapScale/UI/JAC_JapanMainMenu.xml";
 fn fixture() -> Lua {
     let lua = new_lua();
     exec(
@@ -159,20 +160,7 @@ fn frontend_xml_binds_stock_wrappers_without_unsupported_replacement_actions() {
             .attribute("FileName"),
         Some("JAC_JapanMainMenu")
     );
-    let main = read_repo("poc/JAC_PoC_JapanMapScale/UI/JAC_JapanMainMenu.xml");
-    // Independent installed 1.0.12.68 XML, with line endings and trailing
-    // whitespace normalized (SHA-256 of the original bytes:
-    // d522f102c3b0bf9182ccc08ea60a58fde596b8d628fabd1f2baea9512357e667).
-    // Including MainMenu and adding another StagingRoom duplicated its events
-    // and let saved games open the original twelve-slot context in live05.
-    let stock_main = read_repo("tools/civ6-lua-tests-rs/fixtures/frontend/MainMenu-1.0.12.68.xml");
-    assert_eq!(
-        main.replace(
-            "FileName=\"JAC_JapanStagingRoom\"",
-            "FileName=\"StagingRoom\""
-        ),
-        stock_main
-    );
+    let main = read_repo(MAIN_MENU);
     let main = roxmltree::Document::parse(&main).unwrap();
     assert!(!main
         .descendants()
@@ -215,4 +203,20 @@ fn frontend_xml_binds_stock_wrappers_without_unsupported_replacement_actions() {
     new_lua().load(&source).into_function().unwrap();
     assert!(source.contains("include(\"StagingRoom\")"));
     assert!(!manifest.contains("UI/StagingRoom.lua"));
+}
+
+#[test]
+#[ignore = "requires locally installed game data"]
+fn frontend_xml_matches_installed_main_menu_except_staging_context() {
+    let stock = civ6_data_rs::Repository::checked_in()
+        .game_read("Base/Assets/UI/FrontEnd/MainMenu.xml")
+        .unwrap();
+    let main = read_repo(MAIN_MENU).replace(
+        "FileName=\"JAC_JapanStagingRoom\"",
+        "FileName=\"StagingRoom\"",
+    );
+    assert!(
+        main.lines().map(str::trim_end).eq(stock.lines().map(str::trim_end)),
+        "the mod's MainMenu layout differs from the installed game beyond the staging room reference"
+    );
 }

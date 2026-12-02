@@ -1396,11 +1396,13 @@ mod ages_data_tests {
     use super::*;
     use ages_support::official::fixture_db;
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_pending_policy_notification_survives_turn_end_without_retaining_ordinary_notices() {
         let db = fixture_db();
         assert_eq!(sql_rows(&db,"SELECT NotificationType,ExpiresEndOfTurn,AutoNotify FROM Notifications WHERE NotificationType IN ('NOTIFICATION_USER_DEFINED_2','NOTIFICATION_USER_DEFINED_3') ORDER BY NotificationType"),vec![vec![json!("NOTIFICATION_USER_DEFINED_2"),json!(1),json!(0)],vec![json!("NOTIFICATION_USER_DEFINED_3"),json!(0),json!(0)]]);
     }
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_official_ages_and_dedications_are_off() {
         let db = fixture_db();
         let mut params=sql_rows(&db,"SELECT Name,Value FROM GlobalParameters WHERE Name LIKE '%AGE_SCORE_BASE_THRESHOLD' OR Name LIKE 'THRESHOLD_SHIFT_%' OR Name LIKE 'COMMEMORATE_%'").into_iter().map(|r|(r[0].as_str().unwrap().to_string(),r[1].as_str().unwrap().to_string())).collect::<std::collections::HashMap<_,_>>();
@@ -1444,6 +1446,7 @@ mod ages_data_tests {
         );
     }
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_no_attachment_of_an_era_score_modifier_in_any_table() {
         let db = fixture_db();
         let tables = sql_rows(&db, "SELECT name FROM sqlite_master WHERE type='table'");
@@ -1466,6 +1469,7 @@ mod ages_data_tests {
         assert!(sql_rows(&db,"SELECT a.ModifierId FROM ModifierArguments a JOIN Modifiers m ON m.ModifierId=a.Value WHERE a.Name='ModifierId' AND m.ModifierType LIKE '%ERA_SCORE%'").is_empty());
     }
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_official_age_effects_and_age_policies_are_gone() {
         let db = fixture_db();
         assert!(sql_rows(&db,"SELECT ModifierId FROM TraitModifiers WHERE ModifierId IN ('GOLDEN_AGE_CITY_IDENTITY','DARK_AGE_CITY_IDENTITY')").is_empty());
@@ -1473,6 +1477,7 @@ mod ages_data_tests {
         assert!(sql_rows(&db,"SELECT * FROM DiplomaticActions WHERE DiplomaticActionType='DIPLOACTION_DECLARE_GOLDEN_AGE_WAR'").is_empty());
     }
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_every_reign_is_an_engine_era_lasting_its_turns() {
         let db = fixture_db();
         let eras=sql_rows(&db,"SELECT e.EraType,e.Name,e.Description,e.ChronologyIndex,x.GameEraMinimumTurns,x.GameEraMaximumTurns FROM Eras e JOIN Eras_XP1 x USING (EraType) ORDER BY e.ChronologyIndex");
@@ -1623,6 +1628,7 @@ mod ages_data_tests {
         }
     }
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_reigns_policies_and_effect_modifiers() {
         let db = fixture_db();
         let source = reigns();
@@ -1688,6 +1694,7 @@ mod ages_data_tests {
         assert!(props.is_subset(&written), "{props:?}");
     }
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_every_house_has_a_valid_default_dark_policy() {
         let db = fixture_db();
         let mut civs = std::collections::HashSet::new();
@@ -1736,6 +1743,7 @@ mod ages_data_tests {
         assert!(values.len() > 1);
     }
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_text_keys_are_translated() {
         let db = fixture_db();
         let mut keys=sql_rows(&db,"SELECT Name FROM JAC_SengokuReigns UNION SELECT Announcement FROM JAC_SengokuReigns UNION SELECT Notification FROM JAC_SengokuReigns UNION SELECT Name FROM JAC_SengokuDarkAgePolicies UNION SELECT Description FROM JAC_SengokuDarkAgePolicies UNION SELECT Announcement FROM JAC_SengokuDarkAgePolicies").into_iter().map(|r|r[0].as_str().unwrap().to_string()).collect::<std::collections::HashSet<_>>();

@@ -3,6 +3,8 @@ use std::path::Path;
 use syn::parse::Parser;
 use syn::{punctuated::Punctuated, Ident, Item, Token};
 
+mod installed_game_tests;
+
 // This is the sole test-generating macro in the migrated suites. Validate the
 // definition as tokens as well as parsing its invocations; a name list alone
 // must not count as registered tests if the expansion stops producing tests.
@@ -42,7 +44,11 @@ fn walk(items: &[Item], prefix: &str, directory: Option<&Path>, tests: &mut BTre
         match item {
             Item::Fn(f) if has_attr(&f.attrs, "test") => {
                 assert!(
-                    !has_attr(&f.attrs, "ignore"),
+                    !has_attr(&f.attrs, "ignore")
+                        || installed_game_tests::approved_ignore(
+                            &format!("{prefix}::{}", f.sig.ident),
+                            &f.attrs,
+                        ),
                     "ignored test {prefix}::{}",
                     f.sig.ident
                 );

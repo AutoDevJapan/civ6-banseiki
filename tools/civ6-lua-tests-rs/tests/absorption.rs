@@ -381,7 +381,21 @@ fn boundaries(lua: &Lua) {
 
 fn outcomes() -> Vec<Json> {
     static ROWS: LazyLock<Vec<Json>> = LazyLock::new(|| {
-        let db = civ6_lua_tests_rs::official::official_db();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        // The Lua harness needs the MOD's routing rows. These empty tables
+        // let the same MOD SQL run without a copy of the game's database.
+        // package_units still applies it to the locally captured official DB.
+        db.execute_batch(
+            "CREATE TABLE Units (UnitType TEXT, CanTrain INTEGER);
+             CREATE TABLE Types (Type TEXT, Kind TEXT);
+             CREATE TABLE Buildings (BuildingType TEXT, Name TEXT, Description TEXT,
+                                     Cost INTEGER, PrereqDistrict TEXT, InternalOnly INTEGER);
+             CREATE TABLE GreatWorkSlotTypes (GreatWorkSlotType TEXT);
+             CREATE TABLE GreatWorkObjectTypes (GreatWorkObjectType TEXT);
+             CREATE TABLE GreatWork_ValidSubTypes (GreatWorkSlotType TEXT, GreatWorkObjectType TEXT);
+             CREATE TABLE Building_GreatWorks (BuildingType TEXT, GreatWorkSlotType TEXT, NumSlots INTEGER);",
+        )
+        .unwrap();
         db.execute_batch(&read_repo(format!("{MOD}/Data/JAC_Absorption.sql")))
             .unwrap();
         query_json(
@@ -488,9 +502,6 @@ impl Harness {
             | "test_recall_publication_uses_ui_class_getter_and_waits_for_native_claim"
             | "test_recall_spawn_preparation_moves_only_blockers_and_preserves_them" => {
                 Self::create(false).execute_case(name);
-            }
-            "test_cleric_fixture_can_be_purchased_without_enabling_other_disabled_units" => {
-                package_units()
             }
             "test_scenario_lua_compiles_and_both_snapshots_have_round_trip_comparisons" => {
                 scenario_round_trips(&self.lua)
@@ -1341,9 +1352,15 @@ mod AbsorptionTests {
 #[allow(non_snake_case)]
 mod AbsorptionPackageTests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires locally installed game data"]
+    fn test_cleric_fixture_can_be_purchased_without_enabling_other_disabled_units() {
+        package_units();
+    }
+
     simple_tests! {
         test_ai_purchase_receipt_rejects_interleaved_faith_or_unit_events,
-        test_cleric_fixture_can_be_purchased_without_enabling_other_disabled_units,
         test_scenario_lua_compiles_and_both_snapshots_have_round_trip_comparisons,
         test_control_missionary_publication_checks_charges_then_core_religion,
         test_recall_publication_uses_ui_class_getter_and_waits_for_native_claim,

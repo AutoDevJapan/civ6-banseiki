@@ -804,6 +804,7 @@ mod assassin_packaging_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_data_loads_against_official_schema_after_sengoku() {
         let db = civ6_lua_tests_rs::official::sengoku_db();
         let fk_errors = |db: &Connection| -> HashSet<(String, i64, String, i64)> {

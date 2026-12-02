@@ -1,3 +1,5 @@
 target/
 worker-logs/
-fixtures/official/*.pending-*
+/fixtures/official/pre_sengoku.sql.gz
+/fixtures/official/*.pending-*
+/fixtures/frontend/MainMenu-1.0.12.68.xml

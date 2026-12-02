@@ -868,6 +868,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_exactly_three_unique_oaths_for_each_of_the_22_registered_houses() {
         let f = DataFixture::new();
         let rows = q(
@@ -908,6 +909,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_all_four_ages_have_the_same_three_house_choices() {
         let f = DataFixture::new();
         let rows = q(
@@ -924,6 +926,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_official_commemorations_removed_without_deleting_history_or_touching_gs() {
         let f = DataFixture::new();
         let moments = scalar(&f.original, "SELECT COUNT(*) FROM Moments", &[]);
@@ -984,6 +987,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_every_effect_has_an_official_type_reversible_gate_and_attachment() {
         let f = DataFixture::new();
         let mappings = q(
@@ -1070,6 +1074,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_balance_amounts_and_tenka_actual_modifiers() {
         let f = DataFixture::new();
         let amounts = q(
@@ -1111,6 +1116,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_effect_arguments_resolve_to_actual_buildings_and_yields() {
         let f = DataFixture::new();
         let rows = q(
@@ -1210,6 +1216,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_catalogue_drives_every_modifier_requirement_and_focus() {
         let f = DataFixture::new();
         for house in catalogue(&f.repo).unwrap() {

@@ -418,6 +418,7 @@ mod test_resources {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_deleted_official_techs_never_open_a_resource_early() {
         let (resources, harvests) = official_prereqs();
         let sengoku_techs = techs();
@@ -852,6 +853,7 @@ mod test_resources {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_a_listed_resource_lets_a_mine_go_on_flat_land() {
         let improvements = game_xml(BASE_IMPROVEMENTS);
         let mine_terrains: BTreeSet<_> = improvements
@@ -880,6 +882,7 @@ mod test_resources {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_plantation_and_mine_are_buildable_under_the_sengoku_pack() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE Improvements (ImprovementType TEXT PRIMARY KEY, PrereqTech TEXT, PrereqCivic TEXT, Buildable INT)").unwrap();
@@ -925,6 +928,7 @@ mod test_resources {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_every_gold_lacquer_tea_silk_tile_can_take_its_improvement() {
         let rules = valid_resources();
         let reserved = sites();

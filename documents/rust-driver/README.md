@@ -62,7 +62,20 @@ cargo build --locked --offline --jobs 2 -p civ6-autotest-rs --bins
 
 ## MOD の Lua 検査
 
-MOD の Lua と構造を確認する元の358項目を、tools/civ6-lua-tests-rs の Rust テストへ統合した。mlua に組み込んだ Lua 5.1 で、この作業フォルダの MOD を実行する。対応一覧と追加の検査は同じ Cargo workspace で実行し、Lua の検査を省略しない。公式 Gathering Storm のデータベースを使う検査は、入力の出所とハッシュを fixtures/official/provenance.json に記録した固定データへ、現在の MOD の SQL を適用する。
+MOD の Lua と構造を確認する元の358項目を、`tools/civ6-lua-tests-rs` の Rust テストへ統合した。mlua に組み込んだ Lua 5.1 で、この作業フォルダの MOD を実行する。
+公式データが必要な34件には `#[ignore]` でローカル実行の条件を明記した。ゲームのない環境では通常の `cargo test` を実行する。MainMenuの参照先とステージングルームの一意性を調べるテストも公開CIで実行する。
+
+公式データベースを使う検査は、Gathering Storm を導入した Civilization VI のインストール先からローカルfixtureを生成して実行する。生成先の `tools/civ6-lua-tests-rs/fixtures/official/pre_sengoku.sql.gz` は Git の追跡対象外。生成したファイルはローカルの検査だけに使う。
+
+ゲームデータ生成ツールとMainMenuの全体照合は `CIV6_INSTALL_DIR` から公式ファイルを直接読む。Gathering Storm と、英雄データのテストに使う Babylon を導入した環境で、リポジトリのルートから実行する。
+
+```powershell
+$env:CIV6_INSTALL_DIR = '<Civ6 install directory>'
+cargo run --locked --manifest-path tools/Cargo.toml -p civ6-lua-tests-rs --bin capture_official_fixture -- $env:CIV6_INSTALL_DIR
+cargo test --locked --manifest-path tools/Cargo.toml -p civ6-lua-tests-rs -p civ6-data-rs -p civ6-assets-rs --all-targets -- --include-ignored
+```
+
+公式データを使うテストだけを実行する場合は `--include-ignored` を `--ignored` に替える。
 
 ## 統合後のレビュー修正
 

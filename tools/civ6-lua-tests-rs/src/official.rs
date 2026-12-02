@@ -1,8 +1,8 @@
 //! The original sengoku_cascade_audit database loader, ported without running
-//! Python. CI uses a compressed, pre-MOD snapshot of the official GS database;
-//! every test then applies the current worktree's actual Sengoku SQL.
+//! Python. Tests that require the official GS database use a locally captured
+//! pre-MOD snapshot and apply the current worktree's actual Sengoku SQL.
 
-use crate::{read_repo, repo_root};
+use crate::read_repo;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use rusqlite::{functions::FunctionFlags, types::ValueRef, Connection, MAIN_DB};
 use sha2::{Digest, Sha256};
@@ -47,13 +47,16 @@ pub fn register_hash(db: &Connection) {
     .unwrap();
 }
 
+pub fn snapshot_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/official/pre_sengoku.sql.gz")
+}
+
 /// Each call returns a fresh private in-memory database. Loading the SQL dump
 /// is expensive and nextest runs every test in its own process, so the loaded
 /// pre-MOD image is cached under the target dir, keyed by the dump's bytes.
 pub fn official_db() -> Connection {
-    let path = repo_root().join("tools/civ6-lua-tests-rs/fixtures/official/pre_sengoku.sql.gz");
     let target = target_for_executable(&std::env::current_exe().expect("locate test executable"));
-    cached_snapshot(&path, &target.join("civ6-official-cache")).0
+    cached_snapshot(&snapshot_path(), &target.join("civ6-official-cache")).0
 }
 
 // Cargo runs test executables in <target>/<profile>/deps. Deriving the root
@@ -79,7 +82,17 @@ fn read_snapshot(path: &Path) -> Connection {
 }
 
 fn read_source(path: &Path) -> Vec<u8> {
-    std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    std::fs::read(path).unwrap_or_else(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound && path == snapshot_path() {
+            panic!(
+                "{}: {e}\nGenerate the fixture from a local Civ6 installation with Gathering Storm:\n\
+                 cargo run --locked --manifest-path tools/Cargo.toml -p civ6-lua-tests-rs \
+                 --bin capture_official_fixture -- \"<Civ6 install directory>\"",
+                path.display()
+            );
+        }
+        panic!("{}: {e}", path.display());
+    })
 }
 
 fn load_sql(gz: &[u8]) -> Connection {
@@ -318,7 +331,7 @@ fn load_xml(db: &Connection, path: &Path, tables: &HashSet<String>) {
     }
 }
 
-/// Read installed assets once to refresh the CI fixture. Does not start Civ6.
+/// Read installed assets to refresh the local test fixture. Does not start Civ6.
 pub fn installed_official_db(game: &Path) -> Connection {
     let base = game.join("Base/Assets/Gameplay/Data");
     let xp2 = game.join("DLC/Expansion2");
@@ -463,9 +476,8 @@ pub fn capture_snapshot(db: &Connection, output: &Path) {
     gzip.write_all(sql.as_bytes()).unwrap();
     gzip.finish().unwrap();
     let restored = read_snapshot(&pending);
-    assert_eq!(
-        dump_sql(&restored),
-        sql,
+    assert!(
+        dump_sql(&restored) == sql,
         "snapshot changed official schema or data"
     );
     run_sengoku(&restored);

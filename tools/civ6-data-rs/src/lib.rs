@@ -93,16 +93,22 @@ impl Repository {
             .with_context(|| format!("parse {}", self.path(path).display()))
     }
 
-    /// Source fixtures keep all official-data checks active on Linux CI.
+    /// Read official assets from the local Civ6 installation.
     pub fn game_path(&self, path: impl AsRef<Path>) -> PathBuf {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("fixtures/game")
-            .join(path.as_ref());
-        fixture
+        std::env::var_os("CIV6_INSTALL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    "C:/Program Files (x86)/Steam/steamapps/common/Sid Meier's Civilization VI",
+                )
+            })
+            .join(path)
     }
 
     pub fn game_read(&self, path: impl AsRef<Path>) -> Result<String> {
-        read_utf8(&self.game_path(path))
+        read_utf8(&self.game_path(path)).context(
+            "Set CIV6_INSTALL_DIR to a local Civilization VI installation with the required DLC",
+        )
     }
 }
 

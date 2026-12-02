@@ -21,12 +21,6 @@ fn mod_dir() -> PathBuf {
     root().join(pool::MOD_DIR)
 }
 
-fn official(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../civ6-data-rs/fixtures/game")
-        .join(path)
-}
-
 fn read(path: &Path) -> String {
     let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     text.trim_start_matches('\u{feff}').to_owned()
@@ -227,11 +221,14 @@ fn gameplay_db() -> Connection {
         "Base/Assets/Gameplay/Data/Schema/01_GameplaySchema.sql",
         "DLC/Expansion2/Data/Expansion2_Schema.sql",
     ] {
-        db.execute_batch(&read(&official(file))).unwrap();
+        db.execute_batch(&read(&game_dir().join(file))).unwrap();
     }
     db.execute_batch(HASH_TRIGGERS).unwrap();
     for file in ["Civilizations.xml", "Leaders.xml"] {
-        load_xml(&db, &official(&format!("Base/Assets/Gameplay/Data/{file}")));
+        load_xml(
+            &db,
+            &game_dir().join(format!("Base/Assets/Gameplay/Data/{file}")),
+        );
     }
     for file in ["JAC_CustomCivs_Gameplay.sql", "JAC_Japan1534_Gameplay.sql"] {
         let path = root().join("poc/JAC_PoC_CustomCivs/Data").join(file);
@@ -271,6 +268,7 @@ fn gameplay_with_pool() -> Connection {
 }
 
 #[test]
+#[ignore = "requires locally installed game data"]
 fn gameplay_rows_satisfy_the_official_schema_and_keep_the_1534_leaders() {
     let people = people();
     let db = gameplay_db();
@@ -1096,6 +1094,7 @@ fn log(lua: &Lua) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "requires locally installed game data"]
 fn gameplay_ledger_is_recorded_once_and_restored_after_load() {
     let people = people();
     let db = gameplay_with_pool();

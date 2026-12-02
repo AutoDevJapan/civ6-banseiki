@@ -423,6 +423,7 @@ mod sengoku_cascade_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_no_diplomatic_action_is_lost() -> Result<()> {
         let (_, official, result, final_db) = snapshot()?;
         for table in [
@@ -452,6 +453,7 @@ mod sengoku_cascade_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_only_documented_rows_are_lost() -> Result<()> {
         let (_, _, result, _) = snapshot()?;
         let expected = [
@@ -498,6 +500,7 @@ mod sengoku_cascade_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_no_governor_title_source_remains() -> Result<()> {
         let (_, official, _, final_db) = snapshot()?;
         let query = "SELECT ModifierId FROM Modifiers WHERE ModifierType IN (SELECT ModifierType FROM DynamicModifiers WHERE EffectType='EFFECT_ADJUST_PLAYER_GOVERNOR_POINTS')";
@@ -532,6 +535,7 @@ mod sengoku_cascade_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_owner_decided_gates() -> Result<()> {
         let (_, _, _, db) = snapshot()?;
         let mut stmt = db.prepare("SELECT TerrainType, PrereqTech, PrereqCivic FROM Improvement_ValidTerrains WHERE ImprovementType='IMPROVEMENT_FARM' AND TerrainType LIKE '%_HILLS' ORDER BY TerrainType")?;
@@ -588,6 +592,7 @@ mod sengoku_cascade_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_nulled_items_are_not_available() -> Result<()> {
         let (_, _, result, db) = snapshot()?;
         for (table, flag) in [
@@ -623,6 +628,7 @@ mod sengoku_cascade_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_every_remap_matches_an_official_row_and_leaves_no_dangling_gate() -> Result<()> {
         let (repo, _, _, db) = snapshot()?;
         let text = repo.read("poc/JAC_PoC_SengokuTrees/Data/JAC_Sengoku_Cascade.sql")?;

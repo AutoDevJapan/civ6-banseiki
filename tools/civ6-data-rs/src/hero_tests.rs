@@ -217,6 +217,7 @@ mod native_hero_database_tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_native_classes_reference_complete_projects_units_and_works() -> Result<()> {
         let HeroDatabase { db, baseline, .. } = HeroDatabase::new()?;
         let rows = query_strings(
@@ -241,6 +242,7 @@ mod native_hero_database_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_shipped_heroes_have_no_discovery_project_or_purchase_path() -> Result<()> {
         let HeroDatabase { db, original, .. } = HeroDatabase::new()?;
         for (hero, unit, project) in original {
@@ -286,6 +288,7 @@ mod native_hero_database_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_native_ids_are_dense_and_every_custom_era_has_lifespan_and_strength_data() -> Result<()>
     {
         let HeroDatabase { db, .. } = HeroDatabase::new()?;
@@ -324,6 +327,7 @@ mod native_hero_database_tests {
     }
 
     #[test]
+    #[ignore = "requires locally installed game data"]
     fn test_framework_discounts_and_recruitment_bonus_target_new_definitions() -> Result<()> {
         let HeroDatabase { db, .. } = HeroDatabase::new()?;
         for suffix in ["A", "B"] {

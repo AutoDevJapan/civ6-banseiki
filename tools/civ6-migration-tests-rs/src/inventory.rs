@@ -5,6 +5,9 @@ use syn::parse::Parser;
 use syn::visit::Visit;
 use syn::{punctuated::Punctuated, Attribute, Ident, Item, Meta, Token};
 
+#[path = "../../civ6-lua-tests-rs/tests/support/installed_game_tests.rs"]
+mod installed_game_tests;
+
 pub type Tests = BTreeMap<String, Vec<Conditions>>;
 
 #[derive(Clone)]
@@ -26,7 +29,7 @@ impl Default for Conditions {
 }
 
 impl Conditions {
-    fn with_attrs(&self, attrs: &[Attribute]) -> Self {
+    fn with_attrs<'a>(&self, attrs: impl IntoIterator<Item = &'a Attribute>) -> Self {
         let mut conditions = self.clone();
         for attr in attrs {
             if attr.path().is_ident("cfg") {
@@ -249,7 +252,13 @@ fn walk(
             Item::Fn(function) if function.attrs.iter().any(|a| a.path().is_ident("test")) => {
                 let mut body = Body::default();
                 body.visit_block(&function.block);
-                let mut conditions = inherited.with_attrs(&function.attrs);
+                let name = format!("{prefix}::{}", function.sig.ident);
+                let allow_ignore = installed_game_tests::approved_ignore(&name, &function.attrs);
+                let attrs = function
+                    .attrs
+                    .iter()
+                    .filter(|attr| !(allow_ignore && attr.path().is_ident("ignore")));
+                let mut conditions = inherited.with_attrs(attrs);
                 conditions.restriction = conditions
                     .restriction
                     .or_else(|| {
@@ -260,11 +269,7 @@ fn walk(
                             .then(|| "empty test body".into())
                     })
                     .or(body.restriction);
-                insert(
-                    tests,
-                    format!("{prefix}::{}", function.sig.ident),
-                    conditions,
-                );
+                insert(tests, name, conditions);
             }
             Item::Mod(module) => {
                 let nested = format!("{prefix}::{}", module.ident);

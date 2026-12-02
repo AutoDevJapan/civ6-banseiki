@@ -95,6 +95,7 @@ fn inventory_parses_macro_ids_and_rejects_disabled_tests() {
     );
     for source in [
         "#[test] #[ignore] fn test_one() {}",
+        r#"#[test] #[ignore = "requires locally installed game data"] fn test_one() {}"#,
         "#[test] #[cfg(any())] fn test_one() {}",
         "#[cfg(any())] simple_tests! { test_one }",
     ] {
