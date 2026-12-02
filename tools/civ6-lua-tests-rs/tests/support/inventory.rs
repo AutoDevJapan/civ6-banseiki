@@ -88,6 +88,7 @@ fn walk(items: &[Item], prefix: &str, directory: Option<&Path>, tests: &mut BTre
                         };
                         Some(path.value())
                     });
+                    let owns_directory = override_path.is_some();
                     let path = if let Some(path) = override_path {
                         directory.join(path)
                     } else {
@@ -99,7 +100,7 @@ fn walk(items: &[Item], prefix: &str, directory: Option<&Path>, tests: &mut BTre
                         }
                     };
                     let parsed = syn::parse_file(&std::fs::read_to_string(&path).unwrap()).unwrap();
-                    let child_dir = if path.file_name().unwrap() == "mod.rs" {
+                    let child_dir = if owns_directory || path.file_name().unwrap() == "mod.rs" {
                         path.parent().unwrap().to_path_buf()
                     } else {
                         path.parent().unwrap().join(path.file_stem().unwrap())

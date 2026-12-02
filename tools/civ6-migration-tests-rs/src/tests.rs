@@ -277,6 +277,31 @@ fn python_paths(bytes: &[u8]) -> Vec<&str> {
 }
 
 #[test]
+fn official_data_ignore_is_only_allowed_for_named_nonempty_tests() {
+    const PREFIX: &str = "assets-fixture";
+    const MODULE: &str = "ages_data_tests";
+    const APPROVED: &str = "test_official_ages_and_dedications_are_off";
+    const REASON: &str = "requires locally installed game data";
+    let name = format!("ages::{MODULE}::{APPROVED}");
+    let source = |attributes: &str, body: &str| {
+        format!("mod {MODULE} {{ #[test] {attributes} fn {APPROVED}() {{ {body} }} }}")
+    };
+    let ignore = format!("#[ignore = {REASON:?}]");
+    let valid = source(&ignore, "assert!(true);");
+    inventory::require(&inventory::parse(&valid, "ages").unwrap(), &name).unwrap();
+    let wrong_target = inventory::parse(&valid, PREFIX).unwrap();
+    assert!(inventory::require(&wrong_target, &format!("{PREFIX}::{MODULE}::{APPROVED}")).is_err());
+    for invalid in [
+        source("#[ignore]", "assert!(true);"),
+        source("#[ignore = \"later\"]", "assert!(true);"),
+        source(&ignore, ""),
+        source(&ignore, "return;"),
+    ] {
+        assert!(inventory::require(&inventory::parse(&invalid, "ages").unwrap(), &name).is_err());
+    }
+}
+
+#[test]
 fn repository_has_no_tracked_python_sources() {
     let output = Command::new("git")
         .arg("-C")

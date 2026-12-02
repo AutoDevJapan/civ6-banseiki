@@ -503,6 +503,9 @@ impl Harness {
             | "test_recall_spawn_preparation_moves_only_blockers_and_preserves_them" => {
                 Self::create(false).execute_case(name);
             }
+            "test_cleric_fixture_can_be_purchased_without_enabling_other_disabled_units" => {
+                package_units()
+            }
             "test_scenario_lua_compiles_and_both_snapshots_have_round_trip_comparisons" => {
                 scenario_round_trips(&self.lua)
             }
@@ -1356,7 +1359,9 @@ mod AbsorptionPackageTests {
     #[test]
     #[ignore = "requires locally installed game data"]
     fn test_cleric_fixture_can_be_purchased_without_enabling_other_disabled_units() {
-        package_units();
+        Harness::new().case(stringify!(
+            test_cleric_fixture_can_be_purchased_without_enabling_other_disabled_units
+        ));
     }
 
     simple_tests! {
