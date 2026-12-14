@@ -33,18 +33,87 @@ jobs:
         run: cargo test --locked --manifest-path tools/Cargo.toml --workspace --all-targets
       - name: Run all workspace doctests
         run: cargo test --locked --manifest-path tools/Cargo.toml --workspace --doc
+      - name: Capture Windows release source inputs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CIV6_EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'civ6-build-inputs.exe'
+          $inventory = Join-Path $env:RUNNER_TEMP 'civ6-release-inputs.git-tree'
+          rustc --edition=2021 -D warnings .github/scripts/civ6-build-inputs.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $probe capture $env:CIV6_EXPECTED_SOURCE $inventory
+          exit $LASTEXITCODE
       - name: Build all tools
-        run: cargo build --locked --release --manifest-path tools/Cargo.toml --workspace --bins
+        id: release_build
+        shell: pwsh
+        run: |
+          $arguments = @('build', '--locked', '--release', '--manifest-path', 'tools/Cargo.toml', '--workspace', '--bins')
+          if ($IsWindows) {
+            $records = Join-Path $env:RUNNER_TEMP 'civ6-release-cargo.jsonl'
+            cargo @arguments --message-format=json-render-diagnostics > $records
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $receipt = Join-Path $env:RUNNER_TEMP 'civ6-release-outputs.json'
+            $release = './tools/target/release'
+            $verifier = Join-Path $release 'civ6-verify-windows-image.exe'
+            $sha256 = & $verifier capture-cargo-exes $records $release $receipt
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "receipt_sha256=$sha256" >> $env:GITHUB_OUTPUT
+          } else {
+            cargo @arguments
+          }
+          exit $LASTEXITCODE
+      - name: Verify Windows release source inputs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CIV6_EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP 'civ6-build-inputs.exe'
+          $inventory = Join-Path $env:RUNNER_TEMP 'civ6-release-inputs.git-tree'
+          $count = & $probe verify $env:CIV6_EXPECTED_SOURCE $inventory
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -LiteralPath $inventory -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{
+            source_sha = $env:CIV6_EXPECTED_SOURCE
+            source_file_count = [int]$count
+            source_inventory_sha256 = $digest
+          } | ConvertTo-Json -Compress
+      - name: Verify Windows product executables from Cargo records
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CIV6_RELEASE_RECEIPT_SHA256: ${{ steps.release_build.outputs.receipt_sha256 }}
+        run: |
+          $records = Join-Path $env:RUNNER_TEMP 'civ6-release-cargo.jsonl'
+          $receipt = Join-Path $env:RUNNER_TEMP 'civ6-release-outputs.json'
+          $inputs = Join-Path $env:RUNNER_TEMP 'civ6-verified-package-inputs'
+          & './tools/target/release/civ6-verify-windows-image.exe' cargo-exes $records './tools/target/release' --receipt $receipt --receipt-sha256 $env:CIV6_RELEASE_RECEIPT_SHA256 --package-input-dir $inputs
+          exit $LASTEXITCODE
       - name: Record release binary hashes
         shell: pwsh
+        env:
+          CIV6_RELEASE_RECEIPT_SHA256: ${{ steps.release_build.outputs.receipt_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $source = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or $source -notmatch '^[0-9a-f]{40}$') { throw 'Source revision is unavailable' }
-          $files = @(Get-ChildItem -LiteralPath './tools/target/release' -File | Where-Object { if ($IsWindows) { $_.Extension -eq '.exe' } else { $_.Extension -eq '' } })
-          if ($files.Count -eq 0) { throw 'No release binaries found' }
-          $hashes = @($files | ForEach-Object { @{ name = $_.Name; bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
-          @{ source_sha = $source; runner_os = $env:RUNNER_OS; binaries = $hashes } | ConvertTo-Json -Depth 5
+          $products = @()
+          if ($IsWindows) {
+            $receipt = Join-Path $env:RUNNER_TEMP 'civ6-release-outputs.json'
+            $inputs = Join-Path $env:RUNNER_TEMP 'civ6-verified-package-inputs'
+            $checked = & './tools/target/release/civ6-verify-windows-image.exe' verified-package-inputs $inputs --receipt $receipt --receipt-sha256 $env:CIV6_RELEASE_RECEIPT_SHA256
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $products = @((ConvertFrom-Json -InputObject ($checked -join "`n")).artifacts)
+          }
+          $files = @(Get-ChildItem -LiteralPath './tools/target/release' -File | Where-Object {
+            if ($IsWindows) { $_.Extension -eq '.exe' -and $_.Name -notin $products.file } else { $_.Extension -eq '' }
+          })
+          $hashes = @($products | ForEach-Object { @{ name = $_.file; bytes = $_.bytes; sha256 = $_.sha256 } })
+          $hashes += @($files | ForEach-Object { @{ name = $_.Name; bytes = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
+          if ($hashes.Count -eq 0) { throw 'No release binaries found' }
+          @{ source_sha = $source; runner_os = $env:RUNNER_OS; binaries = @($hashes | Sort-Object { $_.name }) } | ConvertTo-Json -Depth 5
       - name: Check existing scenario JSON
         shell: pwsh
         run: |

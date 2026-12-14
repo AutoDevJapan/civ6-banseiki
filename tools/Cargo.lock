@@ -267,6 +267,7 @@ dependencies = [
  "uuid",
  "windows",
  "windows-sys",
+ "zip",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
 //! Civ VI scenario driver, with platform-independent protocol and artifact handling.
+pub mod bootstrap_scene_prefix;
 pub mod capture;
 mod carrier_mp;
 pub mod carrier_sync;
@@ -13,6 +14,7 @@ pub mod judge;
 pub mod metrics;
 pub mod native_carrier_witness;
 mod native_inventory;
+pub mod product_exports;
 pub mod reliability;
 pub mod restart;
 pub mod runner;
