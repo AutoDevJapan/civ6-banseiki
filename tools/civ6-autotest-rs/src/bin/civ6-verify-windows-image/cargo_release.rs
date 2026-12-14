@@ -10,7 +10,11 @@ use sha2::{Digest, Sha256};
 
 use super::{read_file, verify_pe_role, ImageRole, MAX_IMAGE_BYTES};
 
-const PRODUCT_TARGETS: [&str; 2] = ["civ6-autotest", "civ6-startup-diagnostics"];
+const PRODUCT_TARGETS: [&str; 3] = [
+    "civ6-autotest",
+    "civ6-startup-diagnostics",
+    "civ6-bootstrap-scene",
+];
 const PACKAGE_DIR: &str = "tools/civ6-autotest-rs";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -178,7 +182,7 @@ pub(super) fn inspect(
     cargo_log: &[u8],
 ) -> Result<InspectedRelease, String> {
     let messages = std::str::from_utf8(cargo_log).map_err(|_| "Cargo output is not UTF-8")?;
-    let mut selected = [None, None];
+    let mut selected = PRODUCT_TARGETS.map(|_| None);
     let mut finished = false;
     for line in messages
         .lines()
@@ -365,6 +369,7 @@ mod tests {
 
     const FIRST: &str = "civ6-autotest";
     const SECOND: &str = "civ6-startup-diagnostics";
+    const SCENE: &str = "civ6-bootstrap-scene";
 
     struct Fixture {
         workspace: tempfile::TempDir,
@@ -379,7 +384,7 @@ mod tests {
             fs::create_dir_all(package.join("src/bin")).unwrap();
             fs::create_dir_all(&release_dir).unwrap();
             fs::write(package.join("Cargo.toml"), b"[package]\n").unwrap();
-            for (target, marker) in [(FIRST, 1), (SECOND, 2)] {
+            for (target, marker) in [(FIRST, 1), (SECOND, 2), (SCENE, 3)] {
                 fs::write(
                     package.join(format!("src/bin/{target}.rs")),
                     b"fn main() {}",
@@ -415,6 +420,15 @@ mod tests {
             })
         }
 
+        fn completed_build(&self) -> [Value; 4] {
+            [
+                self.artifact(FIRST),
+                self.artifact(SECOND),
+                self.artifact(SCENE),
+                finished(true),
+            ]
+        }
+
         fn log(&self, messages: &[Value]) -> Vec<u8> {
             let mut log = Vec::new();
             for message in messages {
@@ -444,10 +458,11 @@ mod tests {
         let first = f.artifact(FIRST);
         let mut second = f.artifact(SECOND);
         second["filenames"].as_array_mut().unwrap().reverse();
+        let third = f.artifact(SCENE);
         let report = f
-            .verify(&[second.clone(), first.clone(), finished(true)])
+            .verify(&[third.clone(), second.clone(), first.clone(), finished(true)])
             .unwrap();
-        let reordered = f.verify(&[first, second, finished(true)]).unwrap();
+        let reordered = f.verify(&[first, second, third, finished(true)]).unwrap();
         assert_eq!(report.artifacts, reordered.artifacts);
         assert_ne!(report.cargo_stdout_sha256, reordered.cargo_stdout_sha256);
         assert_eq!(
@@ -456,7 +471,7 @@ mod tests {
                 .iter()
                 .map(|artifact| artifact.target.as_str())
                 .collect::<Vec<_>>(),
-            [FIRST, SECOND],
+            [FIRST, SECOND, SCENE],
         );
         assert_ne!(report.artifacts[0].sha256, report.artifacts[1].sha256);
         assert_eq!(report.artifacts[0].opt_level, "s");
@@ -471,7 +486,9 @@ mod tests {
         let second = f.artifact(SECOND);
         first["executable"] = second["executable"].clone();
         first["filenames"] = second["filenames"].clone();
-        let failure = f.verify(&[first, second, finished(true)]).unwrap_err();
+        let failure = f
+            .verify(&[first, second, f.artifact(SCENE), finished(true)])
+            .unwrap_err();
         assert!(
             failure.contains("civ6-autotest.exe: Cargo executable path differs"),
             "{failure}"
@@ -494,7 +511,7 @@ mod tests {
             (wrong_kind, "Cargo target is not a release binary"),
         ] {
             let failure = f
-                .verify(&[first, second.clone(), finished(true)])
+                .verify(&[first, second.clone(), f.artifact(SCENE), finished(true)])
                 .unwrap_err();
             assert!(failure.contains(reason), "{failure}");
         }
@@ -505,17 +522,20 @@ mod tests {
         let f = Fixture::new();
         let first = f.artifact(FIRST);
         let second = f.artifact(SECOND);
-        let missing = f.verify(&[first.clone(), finished(true)]).unwrap_err();
-        assert!(
-            missing.contains("civ6-startup-diagnostics.exe: missing Cargo artifact record"),
-            "{missing}"
+        let scene = f.artifact(SCENE);
+        let missing = f
+            .verify(&[first.clone(), second.clone(), finished(true)])
+            .unwrap_err();
+        assert_eq!(
+            missing,
+            "civ6-bootstrap-scene.exe: missing Cargo artifact record"
         );
         let duplicated = f
-            .verify(&[first.clone(), second, first, finished(true)])
+            .verify(&[first, second, scene.clone(), scene, finished(true)])
             .unwrap_err();
-        assert!(
-            duplicated.contains("civ6-autotest.exe: duplicate Cargo artifact record"),
-            "{duplicated}"
+        assert_eq!(
+            duplicated,
+            "civ6-bootstrap-scene.exe: duplicate Cargo artifact record"
         );
     }
 
@@ -546,9 +566,7 @@ mod tests {
     #[test]
     fn compares_each_product_against_the_build_completion_receipt() {
         let f = Fixture::new();
-        let first = f.artifact(FIRST);
-        let second = f.artifact(SECOND);
-        let messages = [first, second, finished(true)];
+        let messages = f.completed_build();
         let recorded = f.verify(&messages).unwrap();
         let bytes = serde_json::to_vec(&recorded).unwrap();
         let sha = sha256(&bytes);
@@ -571,7 +589,7 @@ mod tests {
     #[test]
     fn keeps_verified_package_bytes_and_rechecks_the_package_directory() {
         let f = Fixture::new();
-        let log = f.log(&[f.artifact(FIRST), f.artifact(SECOND), finished(true)]);
+        let log = f.log(&f.completed_build());
         let observed = inspect(f.workspace.path(), &f.release_dir, &log).unwrap();
         let expected = observed.evidence();
         let original = observed.artifacts[0].image.clone();
@@ -598,11 +616,9 @@ mod tests {
         let unapproved = f.workspace.path().join("different inputs");
         fs::create_dir(&unapproved).unwrap();
         fs::write(unapproved.join(&expected.artifacts[0].file), other).unwrap();
-        fs::write(
-            unapproved.join(&expected.artifacts[1].file),
-            &observed.artifacts[1].image,
-        )
-        .unwrap();
+        for item in &observed.artifacts[1..] {
+            fs::write(unapproved.join(&item.evidence.file), &item.image).unwrap();
+        }
         let failure = read_package_inputs(&unapproved, &expected).unwrap_err();
         assert!(failure.contains("package input differs"), "{failure}");
     }
@@ -610,7 +626,7 @@ mod tests {
     #[test]
     fn creates_no_package_input_directory_when_release_evidence_differs() {
         let f = Fixture::new();
-        let log = f.log(&[f.artifact(FIRST), f.artifact(SECOND), finished(true)]);
+        let log = f.log(&f.completed_build());
         let observed = inspect(f.workspace.path(), &f.release_dir, &log).unwrap();
         let mut expected = observed.evidence();
         expected.artifacts[0].sha256 = "0".repeat(64);
@@ -622,13 +638,54 @@ mod tests {
     }
 
     #[test]
+    fn stages_the_verified_bootstrap_scene_and_checks_the_staged_bytes() {
+        let f = Fixture::new();
+        let log = f.log(&[
+            f.artifact(SCENE),
+            f.artifact(SECOND),
+            f.artifact(FIRST),
+            finished(true),
+        ]);
+        let observed = inspect(f.workspace.path(), &f.release_dir, &log).unwrap();
+        let expected = observed.evidence();
+        let scene = expected
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.target == SCENE)
+            .expect("the bootstrap scene must be in the verified release");
+
+        let file = f.release_dir.join(&scene.file);
+        let scene_image = fs::read(&file).unwrap();
+        assert_eq!(scene.sha256, sha256(&scene_image));
+        let destination = f.workspace.path().join("verified scene");
+        observed
+            .verify_and_stage(&expected, Some(&destination))
+            .unwrap();
+        let staged_scene = destination.join(&scene.file);
+        assert_eq!(fs::read(&staged_scene).unwrap(), scene_image);
+        assert_eq!(
+            read_package_inputs(&destination, &expected)
+                .unwrap()
+                .evidence(),
+            expected
+        );
+
+        let mut replacement = scene_image;
+        replacement[0x200] ^= 1;
+        fs::write(&staged_scene, replacement).unwrap();
+        let failure = read_package_inputs(&destination, &expected).unwrap_err();
+        assert_eq!(
+            failure,
+            "civ6-bootstrap-scene.exe: package input differs from the verified release bytes"
+        );
+    }
+
+    #[test]
     fn rejects_dll_bytes_even_when_the_cargo_record_names_an_exe() {
         let f = Fixture::new();
         let dll = super::super::tests::image(super::super::ImageRole::Dll);
         fs::write(f.release_dir.join(format!("{FIRST}.exe")), dll).unwrap();
-        let failure = f
-            .verify(&[f.artifact(FIRST), f.artifact(SECOND), finished(true)])
-            .unwrap_err();
+        let failure = f.verify(&f.completed_build()).unwrap_err();
         assert!(
             failure.contains("PE executable/DLL kind differs"),
             "{failure}"

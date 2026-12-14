@@ -64,7 +64,20 @@ jobs:
             cargo @arguments
           }
           exit $LASTEXITCODE
+      - name: Build Windows bundle verification tool
+        if: runner.os == 'Windows'
+        id: release_bundle_tool
+        shell: pwsh
+        run: |
+          $metadata = Join-Path $env:RUNNER_TEMP 'civ6-release-cargo-metadata.json'
+          cargo build --locked --release --manifest-path tools/Cargo.toml -p civ6-autotest-rs --example civ6-release-manifest > (Join-Path $env:RUNNER_TEMP 'civ6-release-manifest-build.stdout.log') 2> (Join-Path $env:RUNNER_TEMP 'civ6-release-manifest-build.stderr.log')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows release manifest tool' }
+          cargo metadata --locked --offline --manifest-path tools/Cargo.toml --no-deps --format-version 1 > $metadata 2> (Join-Path $env:RUNNER_TEMP 'civ6-release-metadata.stderr.log')
+          if ($LASTEXITCODE -ne 0) { throw 'Could not capture the Windows Cargo metadata' }
+          $digest = (Get-FileHash -LiteralPath $metadata -Algorithm SHA256).Hash.ToLowerInvariant()
+          "metadata_sha256=$digest" >> $env:GITHUB_OUTPUT
       - name: Verify Windows release source inputs
+        id: release_inputs
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -75,12 +88,15 @@ jobs:
           $count = & $probe verify $env:CIV6_EXPECTED_SOURCE $inventory
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $digest = (Get-FileHash -LiteralPath $inventory -Algorithm SHA256).Hash.ToLowerInvariant()
+          "source_file_count=$count" >> $env:GITHUB_OUTPUT
+          "source_inventory_sha256=$digest" >> $env:GITHUB_OUTPUT
           @{
             source_sha = $env:CIV6_EXPECTED_SOURCE
             source_file_count = [int]$count
             source_inventory_sha256 = $digest
           } | ConvertTo-Json -Compress
       - name: Verify Windows product executables from Cargo records
+        id: release_pe
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -89,8 +105,13 @@ jobs:
           $records = Join-Path $env:RUNNER_TEMP 'civ6-release-cargo.jsonl'
           $receipt = Join-Path $env:RUNNER_TEMP 'civ6-release-outputs.json'
           $inputs = Join-Path $env:RUNNER_TEMP 'civ6-verified-package-inputs'
-          & './tools/target/release/civ6-verify-windows-image.exe' cargo-exes $records './tools/target/release' --receipt $receipt --receipt-sha256 $env:CIV6_RELEASE_RECEIPT_SHA256 --package-input-dir $inputs
-          exit $LASTEXITCODE
+          $verified = @(& './tools/target/release/civ6-verify-windows-image.exe' cargo-exes $records './tools/target/release' --receipt $receipt --receipt-sha256 $env:CIV6_RELEASE_RECEIPT_SHA256 --package-input-dir $inputs)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $evidence = Join-Path $env:RUNNER_TEMP 'civ6-release-pe.json'
+          $verified | Set-Content -LiteralPath $evidence -Encoding utf8
+          $digest = (Get-FileHash -LiteralPath $evidence -Algorithm SHA256).Hash.ToLowerInvariant()
+          "pe_verification_sha256=$digest" >> $env:GITHUB_OUTPUT
+          $verified
       - name: Record release binary hashes
         shell: pwsh
         env:
@@ -124,3 +145,31 @@ jobs:
             & $driver $scenario.FullName --check
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Prepare Windows product bundle
+        if: runner.os == 'Windows'
+        id: prepare_product_bundle
+        shell: pwsh
+        env:
+          CIV6_EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          CIV6_RELEASE_INPUT_COUNT: ${{ steps.release_inputs.outputs.source_file_count }}
+          CIV6_RELEASE_INPUT_SHA256: ${{ steps.release_inputs.outputs.source_inventory_sha256 }}
+          CIV6_RELEASE_METADATA_SHA256: ${{ steps.release_bundle_tool.outputs.metadata_sha256 }}
+          CIV6_RELEASE_PE_SHA256: ${{ steps.release_pe.outputs.pe_verification_sha256 }}
+        run: |
+          $bundle = @{
+            ManifestTool = './tools/target/release/examples/civ6-release-manifest.exe'
+            SourceSha = $env:CIV6_EXPECTED_SOURCE
+            SourceInventory = Join-Path $env:RUNNER_TEMP 'civ6-release-inputs.git-tree'
+            SourceFileCount = [int]$env:CIV6_RELEASE_INPUT_COUNT
+            SourceInventorySha256 = $env:CIV6_RELEASE_INPUT_SHA256
+            CargoMetadata = Join-Path $env:RUNNER_TEMP 'civ6-release-cargo-metadata.json'
+            CargoMetadataSha256 = $env:CIV6_RELEASE_METADATA_SHA256
+            CargoOutput = Join-Path $env:RUNNER_TEMP 'civ6-release-cargo.jsonl'
+            PeVerification = Join-Path $env:RUNNER_TEMP 'civ6-release-pe.json'
+            PeVerificationSha256 = $env:CIV6_RELEASE_PE_SHA256
+            PackageInputs = Join-Path $env:RUNNER_TEMP 'civ6-verified-package-inputs'
+            OutputDirectory = Join-Path $env:RUNNER_TEMP 'civ6-windows-bundle'
+            StepOutput = $env:GITHUB_OUTPUT
+          }
+          & ./.github/scripts/civ6-prepare-windows-bundle.ps1 @bundle
+          exit $LASTEXITCODE
