@@ -26,6 +26,12 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Test Windows artifact verification
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -File .github/scripts/tests/civ6-windows-artifact.Tests.ps1
+          exit $LASTEXITCODE
       - name: Install Rust
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt
       - name: Check formatting
@@ -200,9 +206,17 @@ jobs:
           }
           & ./.github/scripts/civ6-stage-windows-artifact.ps1 @settings
           exit $LASTEXITCODE
+      - name: Record that Windows ZIP publication is on hold
+        if: steps.stage_product_bundle.outputs.publish_ready == 'true'
+        shell: pwsh
+        run: |
+          'The Windows product ZIP passed local staging. Actions publication is on hold.' |
+            Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
       - name: Retain the verified Windows product ZIP
         id: upload_product_bundle
-        if: steps.stage_product_bundle.outputs.publish_ready == 'true'
+        # The artifact becomes downloadable before REST readback. Keep publication
+        # disabled until a failed or cancelled readback cannot leave a download.
+        if: ${{ false && steps.stage_product_bundle.outputs.publish_ready == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: "${{ steps.stage_product_bundle.outputs.artifact_path }}"

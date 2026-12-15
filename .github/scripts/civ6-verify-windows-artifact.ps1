@@ -37,35 +37,19 @@ $request = @{
     RetryIntervalSec = 2
     TimeoutSec = 15
 }
-$artifact = Invoke-RestMethod @request -Uri "$api/actions/artifacts/$ArtifactId"
-if ([string]$artifact.id -cne $ArtifactId -or $artifact.name -cne 'civ6-windows-product.zip' -or
-    $artifact.expired -ne $false -or !$artifact.expires_at -or $artifact.size_in_bytes -ne $BundleBytes -or
-    [string]$artifact.workflow_run.id -cne $run -or
-    [string]$artifact.workflow_run.repository_id -cne '1392152644' -or
-    [string]$artifact.workflow_run.head_repository_id -cne '1392152644' -or
-    $artifact.workflow_run.head_branch -cne 'main' -or
-    $artifact.workflow_run.head_sha -cne $env:GITHUB_SHA -or
-    $artifact.digest -cne "sha256:$BundleSha256") {
-    throw 'Actions artifact readback differs from the verified run, source or ZIP digest'
-}
-
-$jobs = Invoke-RestMethod @request -Uri "$api/actions/runs/$run/attempts/$attempt/jobs?per_page=100"
-$job = @($jobs.jobs | Where-Object check_run_url -CEQ "$api/check-runs/$CheckRunId")
-if ($job.Count -ne 1 -or [string]$job[0].id -notmatch '^[1-9][0-9]*$' -or
-    [string]$job[0].run_id -cne $run -or $job[0].head_sha -cne $env:GITHUB_SHA -or
-    $job[0].name -cne 'test (windows-latest)') {
-    throw 'Actions job readback differs from the current Windows job'
-}
+. "$PSScriptRoot/civ6-windows-artifact-evidence.ps1"
+$artifact = Get-Civ6WindowsArtifact $api $request $ArtifactId $run $env:GITHUB_SHA "sha256:$BundleSha256" $BundleBytes
+$job = Get-Civ6WindowsArtifactJob $api $request $run $attempt $CheckRunId $env:GITHUB_SHA
 
 $verified = [ordered]@{
     repository_id = 1392152644
     run_id = [long]$run
     run_attempt = [int]$attempt
-    job_id = $job[0].id
+    job_id = $job.id
     check_run_id = [long]$CheckRunId
     source_sha = $env:GITHUB_SHA
     run_url = "https://github.com/AutoDevJapan/civ6-banseiki/actions/runs/$run"
-    job_url = "https://github.com/AutoDevJapan/civ6-banseiki/actions/runs/$run/job/$($job[0].id)"
+    job_url = "https://github.com/AutoDevJapan/civ6-banseiki/actions/runs/$run/job/$($job.id)"
     artifact_url = "https://github.com/AutoDevJapan/civ6-banseiki/actions/runs/$run/artifacts/$ArtifactId"
     artifact_id = $artifact.id
     artifact_name = $artifact.name
