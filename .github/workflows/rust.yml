@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-pr-head-v2-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
@@ -172,4 +173,60 @@ jobs:
             StepOutput = $env:GITHUB_OUTPUT
           }
           & ./.github/scripts/civ6-prepare-windows-bundle.ps1 @bundle
+          exit $LASTEXITCODE
+      - name: Stage verified Windows ZIP for Actions
+        id: stage_product_bundle
+        if: >-
+          runner.os == 'Windows' &&
+          github.repository_id == '1392152644' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          toJSON(github.event.repository.private) == 'false' &&
+          steps.prepare_product_bundle.outputs.bundle_ready == 'true'
+        shell: pwsh
+        env:
+          CIV6_REPOSITORY_PRIVATE: "${{ toJSON(github.event.repository.private) }}"
+          CIV6_BUNDLE_READY: "${{ steps.prepare_product_bundle.outputs.bundle_ready }}"
+          CIV6_EXPECTED_ZIP_SHA256: "${{ steps.prepare_product_bundle.outputs.bundle_sha256 }}"
+          CIV6_EXPECTED_MANIFEST_SHA256: "${{ steps.prepare_product_bundle.outputs.manifest_sha256 }}"
+        run: |
+          $settings = @{
+            BundleReady = $env:CIV6_BUNDLE_READY
+            ExpectedZipSha256 = $env:CIV6_EXPECTED_ZIP_SHA256
+            ExpectedManifestSha256 = $env:CIV6_EXPECTED_MANIFEST_SHA256
+            BundleDirectory = Join-Path $env:RUNNER_TEMP 'civ6-windows-bundle'
+            UploadDirectory = Join-Path $env:RUNNER_TEMP 'civ6-windows-upload'
+            StepOutput = $env:GITHUB_OUTPUT
+          }
+          & ./.github/scripts/civ6-stage-windows-artifact.ps1 @settings
+          exit $LASTEXITCODE
+      - name: Retain the verified Windows product ZIP
+        id: upload_product_bundle
+        if: steps.stage_product_bundle.outputs.publish_ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: "${{ steps.stage_product_bundle.outputs.artifact_path }}"
+          archive: false
+          retention-days: 0
+          if-no-files-found: error
+          overwrite: false
+      - name: Verify Windows artifact readback
+        if: steps.upload_product_bundle.outcome == 'success'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: "${{ github.token }}"
+          CIV6_ARTIFACT_ID: "${{ steps.upload_product_bundle.outputs.artifact-id }}"
+          CIV6_UPLOAD_DIGEST: "${{ steps.upload_product_bundle.outputs.artifact-digest }}"
+          CIV6_BUNDLE_SHA256: "${{ steps.stage_product_bundle.outputs.artifact_sha256 }}"
+          CIV6_BUNDLE_BYTES: "${{ steps.stage_product_bundle.outputs.artifact_bytes }}"
+          CIV6_CHECK_RUN_ID: "${{ job.check_run_id }}"
+        run: |
+          $receipt = @{
+            ArtifactId = $env:CIV6_ARTIFACT_ID
+            UploadDigest = $env:CIV6_UPLOAD_DIGEST
+            BundleSha256 = $env:CIV6_BUNDLE_SHA256
+            BundleBytes = [long]$env:CIV6_BUNDLE_BYTES
+            CheckRunId = $env:CIV6_CHECK_RUN_ID
+          }
+          & ./.github/scripts/civ6-verify-windows-artifact.ps1 @receipt
           exit $LASTEXITCODE

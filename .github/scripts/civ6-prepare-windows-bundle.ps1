@@ -99,6 +99,6 @@ $bytes = (Get-Item -LiteralPath $zip).Length
 if ($summary.manifest_sha256 -cne $manifestSha -or $summary.artifact_coverage -cne 'all_roles_verified' -or $summary.zip_entries -ne 7 -or $summary.zip.sha256 -cne $sha -or $summary.zip.bytes -ne $bytes) {
     throw 'Prepared Windows ZIP did not match its receipt'
 }
-@('bundle_ready=true', "bundle_sha256=$sha") | Out-File -LiteralPath $StepOutput -Encoding utf8 -Append
+@('bundle_ready=true', "bundle_sha256=$sha", "manifest_sha256=$manifestSha") | Out-File -LiteralPath $StepOutput -Encoding utf8 -Append
 @{ bundle_ready = $true; zip_entries = 7; sha256 = $sha; bytes = $bytes } | ConvertTo-Json -Compress
 exit 0
