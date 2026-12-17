@@ -82,27 +82,64 @@ function Get-ChecksumCount([string] $Inventory, [string] $Mode) {
     $map.Count
 }
 
+function Assert-JsonFields($Record, [string[]] $Fields) {
+    if ($Record -isnot [System.Management.Automation.PSCustomObject]) { throw 'Expected a JSON object' }
+    # PowerShell's property lookup ignores case and returns null for absent keys.
+    $names = @($Record.PSObject.Properties.Name)
+    foreach ($field in $Fields) {
+        if ([array]::IndexOf($names, $field) -lt 0) { throw "Missing JSON field $field" }
+    }
+}
+
 function Read-CargoArtifacts([string] $CargoOutput, [bool] $ExpectOverride) {
-    $artifacts = @(Get-Content -LiteralPath $CargoOutput -Encoding utf8 | ConvertFrom-Json |
-        Where-Object reason -CEQ 'compiler-artifact')
+    # Parse only object lines, keeping the original transcript for all digests.
+    $finished = $false
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $text = $utf8.GetString([IO.File]::ReadAllBytes($CargoOutput))
+    $artifacts = foreach ($line in $text.Split([char]10)) {
+        $message = $line.Trim()
+        if (!$message) { continue }
+        if ($finished) { throw 'Unexpected data after Cargo build completion' }
+        if (!$message.StartsWith('{', [StringComparison]::Ordinal)) { continue }
+        $doc = $null
+        try {
+            $doc = [Text.Json.JsonDocument]::Parse($message, [Text.Json.JsonDocumentOptions]::new())
+            $reason = $doc.RootElement.GetProperty('reason').GetString()
+            $finished = [object]::Equals($reason, 'build-finished')
+            if ($finished) { $success = $doc.RootElement.GetProperty('success').ValueKind }
+        } catch {
+            throw 'Invalid Cargo JSON message'
+        } finally {
+            if ($doc) { $doc.Dispose() }
+        }
+        if ($finished -and $success -ne [Text.Json.JsonValueKind]::True) { throw 'Unsuccessful Cargo build' }
+        if ([object]::Equals($reason, 'compiler-artifact')) { ConvertFrom-Json -InputObject $message }
+    }
+    if (!$finished) { throw 'Cargo build completion is missing' }
     # The same package name can resolve to a different directory source.
-    $records = @($artifacts | Where-Object { $_.target.name -ceq 'fixture_only' })
-    if ($records.Count -ne 1 -or $records[0].target.kind.Count -ne 1 -or $records[0].target.kind[0] -cne 'lib') {
+    $records = @($artifacts | Where-Object { [object]::Equals($_.target.name, 'fixture_only') })
+    if ($records.Count -ne 1 -or $records[0].target.kind.Count -ne 1 -or ![object]::Equals($records[0].target.kind[0], 'lib')) {
         throw 'Expected exactly one fixture_only library in the Cargo build'
     }
     $package = Join-Path $source $dependency
     $record = $records[0]
-    if (![string]::Equals($record.manifest_path, (Join-Path $package 'Cargo.toml'), [StringComparison]::OrdinalIgnoreCase) -or
+    Assert-JsonFields $record @('target', 'manifest_path')
+    Assert-JsonFields $record.target @('name', 'kind', 'src_path')
+    if ($record.manifest_path -isnot [string] -or $record.target.src_path -isnot [string] -or
+        ![string]::Equals($record.manifest_path, (Join-Path $package 'Cargo.toml'), [StringComparison]::OrdinalIgnoreCase) -or
         ![string]::Equals($record.target.src_path, (Join-Path $package 'src/lib.rs'), [StringComparison]::OrdinalIgnoreCase)) {
         throw "Cargo did not build fixture_only from $dependency"
     }
 
     $executables = @{}
     foreach ($target in $targets) {
-        $matchesForTarget = @($artifacts | Where-Object { $_.target.name -ceq $target })
+        $matchesForTarget = @($artifacts | Where-Object { [object]::Equals($_.target.name, $target) })
         if ($matchesForTarget.Count -ne 1) { throw "Expected one Cargo artifact for $target" }
         $artifact = $matchesForTarget[0]
         $profile = $artifact.profile
+        Assert-JsonFields $artifact @('target', 'fresh', 'profile')
+        Assert-JsonFields $artifact.target @('name')
+        Assert-JsonFields $profile @('opt_level', 'debuginfo', 'debug_assertions', 'overflow_checks', 'test')
         if ($ExpectOverride -and (
             ![object]::Equals($profile.opt_level, '0') -or
             ![object]::Equals($profile.debuginfo, 'line-tables-only') -or
@@ -149,70 +186,122 @@ function Test-ChangedDependency([bool] $Populated) {
     }
 }
 
+function Get-ImageIndex($Rows, [string[]] $Files, [string] $Stage) {
+    if ($Rows -isnot [array] -or $Rows.Count -ne $Files.Count) {
+        throw "Unexpected image count in $Stage"
+    }
+    $index = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    foreach ($row in $Rows) {
+        Assert-JsonFields $row @('target', 'file')
+        if ($row.file -isnot [string] -or [array]::IndexOf($Files, $row.file) -lt 0 -or
+            ![object]::Equals($row.target, [IO.Path]::GetFileNameWithoutExtension($row.file)) -or
+            !$index.TryAdd($row.file, $row)) {
+            throw "Unexpected or duplicate image in $Stage"
+        }
+    }
+    $index
+}
+
 function Test-PackageResult($Bundle, $Summary, $Receipt, $Readback, $Compiled) {
+    $files = @($targets | ForEach-Object { "$_.exe" })
     $missing = @('civ6_native_bridge_rs.dll', 'civ6_bootstrap_rs.dll')
-    if ($Summary.bundle_ready -isnot [bool] -or $Summary.bundle_ready -or @($Summary.blockers).Count -ne 2 -or
-        (Compare-Object $missing $Summary.blockers.file -CaseSensitive) -or
-        @($Summary.blockers | Where-Object reason -CNE 'cargo_target_missing').Count -or
+    Assert-JsonFields $Summary @('bundle_ready', 'blockers')
+    if (![object]::Equals($Summary.bundle_ready, $false) -or $Summary.blockers -isnot [array] -or
+        $Summary.blockers.Count -ne $missing.Count -or
         (Get-Content -LiteralPath $Bundle.StepOutput -Raw).Trim() -cne 'bundle_ready=false' -or
         (Test-Path -LiteralPath "$($Bundle.OutputDirectory)/civ6-windows-product.zip")) {
         throw 'Expected exactly two missing targets and no Windows ZIP'
     }
 
-    $manifest = Get-Content -LiteralPath "$($Bundle.OutputDirectory)/manifest.json" -Raw | ConvertFrom-Json
-    if ($manifest.artifact_coverage -cne 'incomplete' -or $manifest.artifacts.Count -ne 5 -or
-        $manifest.build.source_sha -cne $Bundle.SourceSha -or
-        $manifest.build.source_tree -cne (git rev-parse 'HEAD^{tree}') -or
-        $manifest.build.source_file_count -ne $Bundle.SourceFileCount -or
-        $manifest.build.source_inventory_sha256 -cne $Bundle.SourceInventorySha256 -or
-        $manifest.build.cargo_metadata_sha256 -cne $Bundle.CargoMetadataSha256) {
+    $manifest = Get-Content -LiteralPath "$($Bundle.OutputDirectory)/manifest.json" -Raw | ConvertFrom-Json -NoEnumerate
+    Assert-JsonFields $manifest @('artifact_coverage', 'artifacts', 'build')
+    $proof = $manifest.build
+    Assert-JsonFields $proof @('source_sha', 'source_tree', 'source_file_count', 'source_inventory_sha256',
+        'cargo_metadata_sha256', 'cargo_stdout_sha256')
+    $digest = $Receipt.cargo_stdout_sha256
+    if (![object]::Equals($manifest.artifact_coverage, 'incomplete') -or
+        ![object]::Equals($proof.source_sha, $Bundle.SourceSha) -or
+        ![object]::Equals($proof.source_tree, (git rev-parse 'HEAD^{tree}')) -or
+        $proof.source_file_count -isnot [long] -or $proof.source_file_count -ne $Bundle.SourceFileCount -or
+        ![object]::Equals($proof.source_inventory_sha256, $Bundle.SourceInventorySha256) -or
+        ![object]::Equals($proof.cargo_metadata_sha256, $Bundle.CargoMetadataSha256) -or
+        $digest -isnot [string] -or $digest -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $proof.cargo_stdout_sha256 -isnot [array] -or $proof.cargo_stdout_sha256.Count -ne 1 -or
+        ![object]::Equals($proof.cargo_stdout_sha256[0], $digest)) {
         throw 'Manifest differs from the fixture build'
     }
-    $verified = @($manifest.artifacts | Where-Object { $_.verification.status -ceq 'verified' })
-    if ($verified.Count -ne 3 -or (Compare-Object $targets $verified.target -CaseSensitive)) {
-        throw 'Expected exactly three verified executables'
+
+    $entries = Get-ImageIndex $manifest.artifacts ($files + $missing) 'manifest'
+    foreach ($name in $missing) {
+        $blocker = @($Summary.blockers | Where-Object { [object]::Equals($_.file, $name) })
+        if ($blocker.Count -ne 1) { throw "Expected one blocker for $name" }
+        Assert-JsonFields $blocker[0] @('file', 'reason')
+        $entry = $entries[$name]
+        Assert-JsonFields $entry @('kind', 'verification')
+        Assert-JsonFields $entry.verification @('status', 'reason')
+        if (![object]::Equals($blocker[0].reason, 'cargo_target_missing') -or
+            ![object]::Equals($entry.kind, 'dll') -or ![object]::Equals($entry.verification.status, 'missing') -or
+            ![object]::Equals($entry.verification.reason, $blocker[0].reason)) {
+            throw "Incorrect blocker for $name"
+        }
     }
-    $pe = Get-Content -LiteralPath $Bundle.PeVerification -Raw | ConvertFrom-Json
-    if ($Readback.cargo_stdout_sha256 -cne $Receipt.cargo_stdout_sha256 -or
-        $pe.cargo_stdout_sha256 -cne $Receipt.cargo_stdout_sha256) {
-        throw 'Windows image reports refer to different Cargo output'
+
+    $reports = [ordered]@{
+        receipt = $Receipt
+        verified = Get-Content -LiteralPath $Bundle.PeVerification -Raw | ConvertFrom-Json -NoEnumerate
+        readback = $Readback
     }
-    foreach ($entry in $verified) {
-        $name = "$($entry.target).exe"
+    foreach ($stage in @($reports.Keys)) {
+        $report = $reports[$stage]
+        Assert-JsonFields $report @('cargo_stdout_sha256', 'artifacts')
+        if (![object]::Equals($report.cargo_stdout_sha256, $digest)) {
+            throw "Cargo output digest differs in $stage"
+        }
+        $reports[$stage] = Get-ImageIndex $report.artifacts $files $stage
+    }
+    foreach ($name in $files) {
+        $entry = $entries[$name]
+        Assert-JsonFields $entry @('kind', 'verification')
+        Assert-JsonFields $entry.verification @('status', 'release', 'cargo')
+        if (![object]::Equals($entry.kind, 'exe') -or ![object]::Equals($entry.verification.status, 'verified')) {
+            throw "Expected a verified executable for $name"
+        }
         $built = Get-Item -LiteralPath (Join-Path $release $name)
         $staged = Get-Item -LiteralPath (Join-Path $Bundle.PackageInputs $name)
         $hash = Get-Digest $built.FullName
         $artifact = $Compiled[$entry.target]
-        $records = foreach ($report in $Receipt, $pe, $Readback) {
-            $items = @($report.artifacts | Where-Object file -CEQ $name)
-            if ($items.Count -ne 1) { throw "Expected one record per stage for $name" }
-            $items[0]
-        }
-        foreach ($record in ($records + $entry.verification.release)) {
-            if (![object]::Equals($record.opt_level, $artifact.profile.opt_level) -or
-                ![object]::Equals($record.fresh, $artifact.fresh)) {
-                throw "Release record differs from the Cargo build for $name"
+        foreach ($stage in 'receipt', 'verified', 'readback', 'manifest') {
+            if ($stage -eq 'manifest') { $record = $entry.verification.release }
+            else { $record = $reports[$stage][$name] }
+            Assert-JsonFields $record @('file', 'target', 'sha256', 'bytes', 'opt_level', 'fresh')
+            foreach ($field in 'opt_level', 'fresh') {
+                $expected = if ($field -eq 'opt_level') { $artifact.profile.opt_level } else { $artifact.fresh }
+                if (![object]::Equals($record.$field, $expected)) {
+                    throw "Release field $field differs from Cargo for $name in $stage"
+                }
             }
             if ($record.bytes -isnot [long] -or $record.bytes -ne $built.Length -or $record.bytes -ne $staged.Length) {
                 throw "Incorrect byte count for $name"
             }
-            if ($record.file -cne $name -or $record.target -cne $entry.target -or $record.sha256 -cne $hash) {
-                throw "Inconsistent release record for $name"
+            if (![object]::Equals($record.file, $name) -or ![object]::Equals($record.target, $entry.target) -or
+                ![object]::Equals($record.sha256, $hash)) {
+                throw "Inconsistent release record for $name in $stage"
             }
         }
         $cargo = $entry.verification.cargo
-        foreach ($field in 'opt_level', 'debuginfo', 'debug_assertions', 'overflow_checks', 'test') {
-            if (!$cargo.profile.PSObject.Properties[$field] -or
-                ![object]::Equals($cargo.profile.$field, $artifact.profile.$field)) {
+        Assert-JsonFields $cargo @('cargo_stdout_sha256', 'profile')
+        $fields = @('opt_level', 'debuginfo', 'debug_assertions', 'overflow_checks', 'test')
+        Assert-JsonFields $cargo.profile $fields
+        foreach ($field in $fields) {
+            if (![object]::Equals($cargo.profile.$field, $artifact.profile.$field)) {
                 throw "Manifest profile field $field differs from Cargo for $name"
             }
         }
-        if ($entry.kind -cne 'exe' -or $entry.file -cne $name -or (Get-Digest $staged.FullName) -cne $hash -or
-            $cargo.cargo_stdout_sha256 -cne $Receipt.cargo_stdout_sha256) {
+        if ((Get-Digest $staged.FullName) -cne $hash -or ![object]::Equals($cargo.cargo_stdout_sha256, $digest)) {
             throw "Unexpected release evidence for $name"
         }
     }
-    $verified.Count
+    $files.Count
 }
 
 function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile) {
@@ -255,8 +344,8 @@ function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile) {
         $digest = & "$scripts/civ6-capture-windows-cargo.ps1" @build
         $receipt = Join-Path $dir 'receipt.json'
         $sha = & $Verifier capture-cargo-exes $build.CargoOutput $release $receipt
-        $recorded = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
-        if ($recorded.cargo_stdout_sha256 -cne $digest) {
+        $recorded = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -NoEnumerate
+        if (![object]::Equals($recorded.cargo_stdout_sha256, $digest)) {
             throw 'Cargo output differs from the captured bytes'
         }
         $compiled = Read-CargoArtifacts $build.CargoOutput $OverrideProfile.IsPresent
@@ -271,7 +360,7 @@ function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile) {
         $pe = Join-Path $dir 'verified.json'
         $inputs = Join-Path $dir 'inputs'
         & $Verifier cargo-exes $build.CargoOutput $release --receipt $receipt --receipt-sha256 $sha --package-input-dir $inputs > $pe
-        $readback = & $Verifier verified-package-inputs $inputs --receipt $receipt --receipt-sha256 $sha | ConvertFrom-Json
+        $readback = & $Verifier verified-package-inputs $inputs --receipt $receipt --receipt-sha256 $sha | ConvertFrom-Json -NoEnumerate
         $bundle = @{
             ManifestTool = $ManifestTool
             SourceSha = $head
@@ -287,7 +376,7 @@ function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile) {
             OutputDirectory = Join-Path $dir 'bundle'
             StepOutput = Join-Path $dir 'test-outputs'
         }
-        $result = & "$scripts/civ6-prepare-windows-bundle.ps1" @bundle | ConvertFrom-Json
+        $result = & "$scripts/civ6-prepare-windows-bundle.ps1" @bundle | ConvertFrom-Json -NoEnumerate
         $verifiedCount = Test-PackageResult $bundle $result $recorded $readback $compiled
         [ordered]@{
             checksums = $checksumCount
