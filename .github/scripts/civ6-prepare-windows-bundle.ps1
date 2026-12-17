@@ -55,6 +55,7 @@ try {
         source_inventory_sha256 = $SourceInventorySha256
         cargo_metadata_sha256 = $CargoMetadataSha256
         cargo_stdout_sha256 = @($cargoSha)
+        pe_verification_sha256 = @($PeVerificationSha256)
     } | ConvertTo-Json -Compress | Set-Content -LiteralPath $proof -Encoding utf8
 
     & $ManifestTool compose $proof $SourceInventory $CargoMetadata --cargo-output $CargoOutput --pe-verification $PeVerification --output $manifest > (Join-Path $OutputDirectory 'compose.stdout.log') 2> (Join-Path $OutputDirectory 'compose.stderr.log')

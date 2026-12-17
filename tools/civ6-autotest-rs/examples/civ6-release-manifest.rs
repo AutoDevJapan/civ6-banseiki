@@ -86,6 +86,15 @@ struct BuildProof {
     cargo_stdout_sha256: Vec<String>,
 }
 
+// These digests are inputs to compose, not part of the published manifest.
+#[derive(Deserialize)]
+struct ComposeProof {
+    #[serde(flatten)]
+    build: BuildProof,
+    #[serde(default)]
+    pe_verification_sha256: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ReleaseArtifact {
     target: String,
@@ -862,17 +871,96 @@ struct Cli {
     command: Action,
 }
 
+const COMPOSE_HELP: &str = r#"1. Keep the proof from EXE verification (PowerShell 7, one report)
+   If build-proof.json already contains pe_verification_sha256, skip to
+   step 2. Use the saved proof unchanged. Never replace or shorten the array.
+
+   For a legacy proof without that field, repeat verification in the original
+   checkout. Use that build's EXE directory ($release) and the receipt hash
+   saved by capture-cargo-exes ($receiptSha). If these are unavailable,
+   rebuild and verify again. Set $dir to the full path of a fresh folder
+   with legacy-proof.json, cargo.jsonl, receipt.json and the verifier.
+
+   & {
+       $ErrorActionPreference = 'Stop'
+       $proof = Get-Content -Raw -LiteralPath "$dir/legacy-proof.json" |
+           ConvertFrom-Json -AsHashtable
+       if ($proof.Keys -contains 'pe_verification_sha256') {
+           throw 'Use the saved proof unchanged in step 2'
+       }
+       $head = git rev-parse HEAD
+       if ($LASTEXITCODE -ne 0 -or $head -cne $proof.source_sha) {
+           throw 'Check out the original build commit'
+       }
+       $report = & "$dir/civ6-verify-windows-image.exe" cargo-exes `
+           "$dir/cargo.jsonl" $release --receipt "$dir/receipt.json" `
+           --receipt-sha256 $receiptSha
+       if ($LASTEXITCODE -ne 0) { throw 'EXE verification failed' }
+       $report | Out-File -LiteralPath "$dir/verified.json" -Encoding utf8 -NoClobber
+       $pe = Get-FileHash -LiteralPath "$dir/verified.json" -Algorithm SHA256
+       $proof.Add('pe_verification_sha256', @($pe.Hash.ToLowerInvariant()))
+       $proof | ConvertTo-Json -Depth 8 |
+           Out-File -LiteralPath "$dir/build-proof.json" -Encoding utf8 -NoClobber
+   }
+
+   Hash the entire report immediately after saving it, including whitespace
+   and line endings. EXE, receipt and Cargo log hashes cannot replace it.
+   Keep the proof in trusted storage. Rehashing an unchecked report later
+   cannot establish which build produced it.
+
+2. Compose from the saved proof in the build's evidence directory
+   Standalone callers using --pe-verification now need the JSON array
+   pe_verification_sha256. Save one distinct SHA-256 per report at verification
+   time, each with 64 lowercase hexadecimal digits. Repeat --pe-verification
+   for every report, in any order. Without reports, omit the array or use [].
+   No EXEs will be verified in that case.
+
+   $ErrorActionPreference = 'Stop'
+   .\civ6-release-manifest.exe compose build-proof.json inputs.git-tree `
+       metadata.json --cargo-output cargo.jsonl `
+       --pe-verification verified.json --output manifest.json
+   if ($LASTEXITCODE -ne 0) { throw 'Manifest creation failed' }
+
+3. Check coverage before continuing
+   Use a new output path for each attempt. If compose fails, stop and ignore
+   any existing manifest. Exit 0 from compose means a manifest was written.
+   For check-artifacts, exit 0 means complete, 3 means evidence is missing,
+   and any other nonzero code means the check failed. If you call a separate
+   script, check its exit code before continuing in the caller.
+
+   & {
+       $ErrorActionPreference = 'Stop'
+       $PSNativeCommandUseErrorActionPreference = $false
+       .\civ6-release-manifest.exe check-artifacts manifest.json
+   }
+   $status = $LASTEXITCODE
+   if ($status -eq 3) {
+       if ($PSCommandPath -and $MyInvocation.InvocationName -ne '.') { exit 3 }
+       throw 'Required evidence is missing (exit 3)'
+   }
+   if ($status -ne 0) { throw "check-artifacts failed (exit $status)" }"#;
+
 #[derive(Subcommand)]
 enum Action {
     /// Compose a manifest from an existing build proof, input inventory, Cargo and PE results.
+    #[command(
+        after_help = "See 'compose --help' for the PowerShell example and migration steps.",
+        after_long_help = COMPOSE_HELP
+    )]
     Compose {
+        /// JSON proof for this build, including pe_verification_sha256 when supplying reports.
         build_proof: PathBuf,
+        /// Verified input inventory for the same checkout.
         source_inventory: PathBuf,
+        /// Cargo metadata JSON from this build.
         cargo_metadata: PathBuf,
+        /// Original Cargo output file. Repeat for each build phase.
         #[arg(long = "cargo-output", required = true)]
         logs: Vec<PathBuf>,
+        /// PE report file. Save its full-file SHA-256 at verification time.
         #[arg(long = "pe-verification")]
         pe: Vec<PathBuf>,
+        /// New manifest path. Existing files are never overwritten.
         #[arg(long)]
         output: PathBuf,
     },
@@ -913,6 +1001,25 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     serde_json::from_slice(&read(path)?).map_err(|error| format!("Invalid evidence JSON ({error})"))
 }
 
+fn read_pe_reports(paths: &[PathBuf], expected: &[String]) -> Result<Vec<PeVerification>, String> {
+    // Two fresh Cargo builds can emit identical JSON for different EXE bytes.
+    // Check each raw report once and deserialize the exact bytes we hashed.
+    let mut remaining: HashSet<_> = expected.iter().map(String::as_str).collect();
+    if paths.len() != expected.len() || remaining.len() != expected.len() {
+        return Err("Expected one distinct PE verification digest per report".into());
+    }
+    paths
+        .iter()
+        .map(|path| {
+            let bytes = read(path)?;
+            if !remaining.remove(sha256(&bytes).as_str()) {
+                return Err("PE verification digest differs from the build proof".into());
+            }
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid PE verification JSON".into())
+        })
+        .collect()
+}
+
 fn print_json(value: &impl Serialize) -> Result<(), String> {
     use std::io::Write;
     let mut stdout = io::stdout().lock();
@@ -949,17 +1056,14 @@ fn run(command: Action) -> Result<ExitCode, String> {
             pe,
             output,
         } => {
-            let proof = read_json(&build_proof)?;
+            let proof: ComposeProof = read_json(&build_proof)?;
             let logs = logs
                 .iter()
                 .map(|path| read(path))
                 .collect::<Result<Vec<_>, _>>()?;
-            let reports = pe
-                .iter()
-                .map(|path| read_json(path))
-                .collect::<Result<Vec<_>, _>>()?;
+            let reports = read_pe_reports(&pe, &proof.pe_verification_sha256)?;
             let manifest = compose(
-                proof,
+                proof.build,
                 &read(&source_inventory)?,
                 &read(&cargo_metadata)?,
                 &logs,
