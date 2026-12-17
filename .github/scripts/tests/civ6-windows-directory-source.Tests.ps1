@@ -9,13 +9,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (!$IsWindows) { throw 'The directory source packaging tests require Windows' }
-if ($env:GIT_DIR -or $env:GIT_WORK_TREE -or $env:GIT_INDEX_FILE) { throw 'Expected a separate fixture repository' }
+# Reject redirected repository state before creating any fixture files.
+foreach ($key in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+                 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG') {
+    if ($null -ne [Environment]::GetEnvironmentVariable($key)) {
+        throw "Unexpected $key in the directory source test environment"
+    }
+}
 
 $InventoryTool = (Resolve-Path -LiteralPath $InventoryTool).ProviderPath
 $Verifier = (Resolve-Path -LiteralPath $Verifier).ProviderPath
 $ManifestTool = (Resolve-Path -LiteralPath $ManifestTool).ProviderPath
 $scripts = Split-Path -Parent $PSScriptRoot
 $targets = @('civ6-autotest', 'civ6-startup-diagnostics', 'civ6-bootstrap-scene')
+$dependency = 'vendor/fixture-only'
 
 function Get-Digest([string] $Path) {
     (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
@@ -58,26 +65,42 @@ function Get-ChecksumCount([string] $Inventory, [string] $Mode) {
     # Make sure the two cases actually exercise different checksum maps.
     $paths = [IO.File]::ReadAllText($Inventory)
     foreach ($name in 'Cargo.toml', 'src/lib.rs', '.cargo-checksum.json') {
-        if (!$paths.Contains("`tvendor/fixture-only/$name`0")) {
+        if (!$paths.Contains("`t$dependency/$name`0")) {
             throw "Missing directory source file $name in the input inventory"
         }
     }
-    $map = (Get-Content -Raw -LiteralPath 'vendor/fixture-only/.cargo-checksum.json' | ConvertFrom-Json -AsHashtable).files
+    $map = (Get-Content -Raw -LiteralPath "$dependency/.cargo-checksum.json" | ConvertFrom-Json -AsHashtable).files
     $expected = if ($Mode -ceq 'empty') { 0 } else { 2 }
     if ($map -isnot [Collections.IDictionary] -or $map.Count -ne $expected) {
         throw "Unexpected checksum count for $Mode"
     }
     if ($expected) {
         foreach ($name in 'Cargo.toml', 'src/lib.rs') {
-            if ($map[$name] -cne (Get-Digest "vendor/fixture-only/$name")) { throw "Wrong checksum for $name" }
+            if ($map[$name] -cne (Get-Digest "$dependency/$name")) { throw "Wrong checksum for $name" }
         }
     }
     $map.Count
 }
 
+function Test-DependencySource([string] $CargoOutput) {
+    # The same package name can resolve to a different directory source.
+    $records = @(Get-Content -LiteralPath $CargoOutput -Encoding utf8 | ConvertFrom-Json | Where-Object {
+        $_.reason -ceq 'compiler-artifact' -and $_.target.name -ceq 'fixture_only'
+    })
+    if ($records.Count -ne 1 -or $records[0].target.kind.Count -ne 1 -or $records[0].target.kind[0] -cne 'lib') {
+        throw 'Expected exactly one fixture_only library in the Cargo build'
+    }
+    $package = Join-Path $source $dependency
+    $record = $records[0]
+    if (![string]::Equals($record.manifest_path, (Join-Path $package 'Cargo.toml'), [StringComparison]::OrdinalIgnoreCase) -or
+        ![string]::Equals($record.target.src_path, (Join-Path $package 'src/lib.rs'), [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Cargo did not build fixture_only from $dependency"
+    }
+}
+
 function Test-ChangedDependency([bool] $Populated) {
     $PSNativeCommandUseErrorActionPreference = $false
-    $relative = 'vendor/fixture-only/src/lib.rs'
+    $relative = "$dependency/src/lib.rs"
     $file = Join-Path $source $relative
     $original = [IO.File]::ReadAllBytes($file)
     $before = Get-Digest $file
@@ -109,7 +132,7 @@ function Test-ChangedDependency([bool] $Populated) {
     }
 }
 
-function Test-PackageResult($Bundle, $Summary, $Digest) {
+function Test-PackageResult($Bundle, $Summary, $Receipt) {
     $missing = @('civ6_native_bridge_rs.dll', 'civ6_bootstrap_rs.dll')
     if ($Summary.bundle_ready -isnot [bool] -or $Summary.bundle_ready -or @($Summary.blockers).Count -ne 2 -or
         (Compare-Object $missing $Summary.blockers.file -CaseSensitive) -or
@@ -132,13 +155,26 @@ function Test-PackageResult($Bundle, $Summary, $Digest) {
     if ($verified.Count -ne 3 -or (Compare-Object $targets $verified.target -CaseSensitive)) {
         throw 'Expected exactly three verified executables'
     }
+    $pe = Get-Content -LiteralPath $Bundle.PeVerification -Raw | ConvertFrom-Json
     foreach ($entry in $verified) {
         $name = "$($entry.target).exe"
-        $hash = Get-Digest (Join-Path $release $name)
+        $built = Get-Item -LiteralPath (Join-Path $release $name)
+        $staged = Get-Item -LiteralPath (Join-Path $Bundle.PackageInputs $name)
+        $hash = Get-Digest $built.FullName
+        $initial = @($Receipt.artifacts | Where-Object file -CEQ $name)
+        $checked = @($pe.artifacts | Where-Object file -CEQ $name)
+        if ($initial.Count -ne 1 -or $checked.Count -ne 1) { throw "Expected one record per stage for $name" }
+        foreach ($record in $initial[0], $checked[0], $entry.verification.release) {
+            if ($record.bytes -isnot [long] -or $record.bytes -ne $built.Length -or $record.bytes -ne $staged.Length) {
+                throw "Incorrect byte count for $name"
+            }
+            if ($record.file -cne $name -or $record.target -cne $entry.target -or $record.sha256 -cne $hash) {
+                throw "Inconsistent release record for $name"
+            }
+        }
         $cargo = $entry.verification.cargo
-        if ($entry.kind -cne 'exe' -or $entry.file -cne $name -or $entry.verification.release.sha256 -cne $hash -or
-            (Get-Digest (Join-Path $Bundle.PackageInputs $name)) -cne $hash -or
-            $cargo.cargo_stdout_sha256 -cne $Digest -or $cargo.profile.opt_level -cne 's' -or
+        if ($entry.kind -cne 'exe' -or $entry.file -cne $name -or (Get-Digest $staged.FullName) -cne $hash -or
+            $cargo.cargo_stdout_sha256 -cne $Receipt.cargo_stdout_sha256 -or $cargo.profile.opt_level -cne 's' -or
             !$cargo.profile.overflow_checks) {
             throw "Unexpected release evidence for $name"
         }
@@ -157,9 +193,8 @@ function Test-DirectorySource([string] $Mode) {
         Copy-Item -LiteralPath "$scripts/../../rust-toolchain.toml" -Destination $source
         New-DirectorySource $populated
         & $CargoCommand generate-lockfile --offline --manifest-path tools/Cargo.toml 2> "$dir/lock.stderr"
-        git init -q --object-format=sha1
-        git config core.autocrlf false
-        git add --force -- .cargo vendor tools rust-toolchain.toml
+        git init -q --object-format=sha1 --template=
+        git -c core.autocrlf=false add --force -- .cargo vendor tools rust-toolchain.toml
         git -c user.name=Fixture -c user.email=fixture@example.invalid -c "core.hooksPath=$dir/hooks" commit -qm fixture --no-gpg-sign
         $head = git rev-parse HEAD
         $inventory = Join-Path $dir 'inventory'
@@ -177,9 +212,11 @@ function Test-DirectorySource([string] $Mode) {
         $digest = & "$scripts/civ6-capture-windows-cargo.ps1" @build
         $receipt = Join-Path $dir 'receipt.json'
         $sha = & $Verifier capture-cargo-exes $build.CargoOutput $release $receipt
-        if ((Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).cargo_stdout_sha256 -cne $digest) {
+        $recorded = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+        if ($recorded.cargo_stdout_sha256 -cne $digest) {
             throw 'Cargo output differs from the captured bytes'
         }
+        Test-DependencySource $build.CargoOutput
 
         $metadata = Join-Path $dir 'metadata.json'
         & $CargoCommand metadata --offline --locked --manifest-path tools/Cargo.toml --no-deps --format-version 1 > $metadata 2> "$dir/metadata.stderr"
@@ -207,7 +244,7 @@ function Test-DirectorySource([string] $Mode) {
             StepOutput = Join-Path $dir 'test-outputs'
         }
         $result = & "$scripts/civ6-prepare-windows-bundle.ps1" @bundle | ConvertFrom-Json
-        $verifiedCount = Test-PackageResult $bundle $result $digest
+        $verifiedCount = Test-PackageResult $bundle $result $recorded
         [ordered]@{
             checksums = $checksumCount
             source_change_rejected = $true
