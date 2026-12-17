@@ -871,18 +871,74 @@ struct Cli {
     command: Action,
 }
 
+const COMPOSE_HELP: &str = r#"1. Save the digest during EXE verification (PowerShell 7 scripts, one report)
+   Save the output of civ6-verify-windows-image cargo-exes for this build
+   as verified.json. Stop if verification fails. Immediately hash the entire
+   file as saved, including whitespace and line endings. Keep pe.sha256 with
+   the trusted build proof. An EXE, receipt or Cargo log hash cannot replace it.
+
+   $ErrorActionPreference = 'Stop'
+   $pe = Get-FileHash -LiteralPath verified.json -Algorithm SHA256
+   $pe.Hash.ToLowerInvariant() | Out-File pe.sha256 -NoClobber
+
+2. Compose using the digest saved for that same build
+   Standalone callers now need a pe_verification_sha256 JSON array in the
+   build proof when using --pe-verification. Include one distinct SHA-256
+   per report, each with 64 lowercase hexadecimal digits. Order is irrelevant.
+   Repeat --pe-verification for multiple reports. Without reports, omit
+   the array or use []. No EXEs will be verified in that case.
+
+   Rehashing an unchecked report at compose time cannot identify its build.
+   If you have no trusted digest from the original build, verify its EXEs
+   again against the retained receipt and save the new report and digest.
+
+   $ErrorActionPreference = 'Stop'
+   $proof = Get-Content -Raw build-proof.json | ConvertFrom-Json -AsHashtable
+   $proof['pe_verification_sha256'] = @(Get-Content pe.sha256)
+   $proof | ConvertTo-Json -Depth 8 | Out-File verified-proof.json -NoClobber
+   .\civ6-release-manifest.exe compose verified-proof.json inputs.git-tree `
+       metadata.json --cargo-output cargo.jsonl `
+       --pe-verification verified.json --output manifest.json
+   if ($LASTEXITCODE -ne 0) { throw 'Manifest creation failed' }
+
+3. Check coverage before continuing
+   Use a new output path for each attempt. If compose fails, stop and ignore
+   any existing manifest. Exit 0 from compose means a manifest was written.
+   For check-artifacts, exit 0 means complete, 3 means evidence is missing,
+   and any other nonzero code means the check failed.
+
+   & {
+       $PSNativeCommandUseErrorActionPreference = $false
+       .\civ6-release-manifest.exe check-artifacts manifest.json
+   }
+   $status = $LASTEXITCODE
+   if ($status -eq 3) {
+       if ($PSCommandPath -and $MyInvocation.InvocationName -ne '.') { exit 3 }
+       throw 'Required evidence is missing (exit 3)'
+   }
+   if ($status -ne 0) { throw "check-artifacts failed (exit $status)" }"#;
+
 #[derive(Subcommand)]
 enum Action {
     /// Compose a manifest from an existing build proof, input inventory, Cargo and PE results.
+    #[command(
+        after_help = "See 'compose --help' for the PowerShell example and migration steps.",
+        after_long_help = COMPOSE_HELP
+    )]
     Compose {
+        /// JSON proof for this build, including pe_verification_sha256 when supplying reports.
         build_proof: PathBuf,
+        /// Verified input inventory for the same checkout.
         source_inventory: PathBuf,
+        /// Cargo metadata JSON from this build.
         cargo_metadata: PathBuf,
+        /// Original Cargo output file. Repeat for each build phase.
         #[arg(long = "cargo-output", required = true)]
         logs: Vec<PathBuf>,
-        /// Each report must be pinned in the build proof's pe_verification_sha256 array.
+        /// PE report file. Save its full-file SHA-256 at verification time.
         #[arg(long = "pe-verification")]
         pe: Vec<PathBuf>,
+        /// New manifest path. Existing files are never overwritten.
         #[arg(long)]
         output: PathBuf,
     },
