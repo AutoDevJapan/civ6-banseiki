@@ -1,4 +1,4 @@
-param([string] $Emit, [string] $Directory)
+param([string] $Emit, [string] $Directory, [int] $ParentProcess)
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The Windows Cargo capture tests require Windows' }
@@ -9,6 +9,24 @@ $encoding = [Text.UTF8Encoding]::new($false)
 
 # Run this file as a native child, with no build, network or product binaries.
 if ($Emit) {
+    if ($Emit -eq 'hold') {
+        # Announce the lock only after the command which spawned us is gone.
+        try { $parent = [Diagnostics.Process]::GetProcessById($ParentProcess) }
+        catch [ArgumentException] { $parent = $null }
+        if ($parent) {
+            try { if (!$parent.WaitForExit(5000)) { exit 92 } }
+            finally { $parent.Dispose() }
+        }
+        $handle = [IO.File]::Open((Join-Path $Directory 'active'), 'CreateNew', 'Write', 'None')
+        try {
+            [Console]::OpenStandardOutput().Write($encoding.GetBytes("$artifact`n$finish`n"))
+            [Console]::Error.Write('held by descendant')
+            Start-Sleep -Seconds 18
+        } finally {
+            $handle.Dispose()
+        }
+        exit 0
+    }
     if ($args.Count -ne 1 -or $args[0] -cne '--message-format=json-render-diagnostics') { exit 90 }
     $out = [Console]::OpenStandardOutput()
     $err = [Console]::OpenStandardError()
@@ -30,6 +48,19 @@ if ($Emit) {
             $out.Write($encoding.GetBytes("$finish`n"))
             $err.Write([byte[]]::new(16MB + 1 - $encoding.GetByteCount("private-stderr`r`n")))
         }
+        { $_ -in 'pipe-cancel', 'pipe-timeout' } {
+            $child = [Diagnostics.ProcessStartInfo]::new("$PSHOME/pwsh.exe")
+            $child.UseShellExecute = $false
+            $child.CreateNoWindow = $true
+            $child.RedirectStandardInput = $true
+            foreach ($arg in @('-NoProfile', '-NonInteractive', '-File', $PSCommandPath,
+                    '-Emit', 'hold', '-Directory', $Directory, '-ParentProcess', $PID)) {
+                $child.ArgumentList.Add([string] $arg)
+            }
+            $holder = [Diagnostics.Process]::Start($child)
+            $holder.StandardInput.Close()
+            $holder.Dispose()
+        }
         'cancel' {
             $handle = [IO.File]::Open((Join-Path $Directory 'active'), 'CreateNew', 'Write', 'None')
             try {
@@ -42,7 +73,20 @@ if ($Emit) {
         'bad-utf8' { $out.Write([byte[]]@(255, 10)); $out.Write($encoding.GetBytes($finish)) }
         'malformed' { $out.Write($encoding.GetBytes('{"private-stdout":')) }
         'missing' { $out.Write($encoding.GetBytes($artifact)) }
-        'failed' { $out.Write($encoding.GetBytes('{"reason":"build-finished","success":false}')) }
+        'multi-cancel' { $out.Write($encoding.GetBytes("$artifact`n$artifact`n$finish`n")) }
+        'digest-cancel' { $out.Write($encoding.GetBytes($finish)) }
+        'conflict' { $out.Write($encoding.GetBytes('{"reason":"build-finished","success":false,"success":true}')) }
+        'reverse' { $out.Write($encoding.GetBytes('{"reason":"build-finished","success":true,"success":false}')) }
+        'reason' { $out.Write($encoding.GetBytes('{"reason":"other","reas\u006fn":"build-finished","success":true}')) }
+        'comma' { $out.Write($encoding.GetBytes('{"reason":"build-finished","success":true,}')) }
+        'quote' { $out.Write($encoding.GetBytes("{'reason':'build-finished','success':true}")) }
+        'embedded-nul' { $out.Write($encoding.GetBytes('{"reason":"build-\u0000finished","success":true}')) }
+        'failed' {
+            $err.Write($encoding.GetBytes(('x' * 1543)))
+            $out.Write($encoding.GetBytes('{"reason":"build-finished","success":false}' + [char]10))
+            $err.Write([byte[]]::new(128KB + 1))
+            exit 101
+        }
         'string' { $out.Write($encoding.GetBytes('{"reason":"build-finished","success":"true"}')) }
         'duplicate' { $out.Write($encoding.GetBytes("$finish`n$finish")) }
         'trailing' { $out.Write($encoding.GetBytes("$finish`nprivate-stdout")) }
@@ -71,10 +115,17 @@ function Test-Capture([string] $Case, [string] $Failure) {
             param($record, $message)
             if ($record.profile.opt_level -cne 's') { throw 'Wrong profile' }
             $received.Add($message)
-            if ($Case -eq 'cancel') { $cancel.Cancel() }
+            if ($Case -in 'cancel', 'multi-cancel') { $cancel.Cancel() }
+            if ($Case -eq 'pipe-cancel') { $cancel.CancelAfter(650) }
         }
     }
     if ($Case -eq 'existing') { [IO.File]::WriteAllText($capture.CargoErrors, 'held') }
+    $breakpoint = $null
+    if ($Case -eq 'digest-cancel') {
+        # Cancel after hashing, without depending on scheduler timing.
+        $boundary = Select-String -LiteralPath $scriptPath -SimpleMatch '$job.Dispose()'
+        $breakpoint = Set-PSBreakpoint -Script $scriptPath -Line $boundary.LineNumber -Action { $cancel.Cancel() }
+    }
     $problem = $null
     $output = [Collections.Generic.List[object]]::new()
     try {
@@ -82,6 +133,8 @@ function Test-Capture([string] $Case, [string] $Failure) {
     } catch {
         $problem = $_.Exception.Message
     } finally {
+        if ($breakpoint) { Remove-PSBreakpoint -Breakpoint $breakpoint }
+        $wasCancelled = $cancel.IsCancellationRequested
         $cancel.Dispose()
     }
     if ($Failure) {
@@ -113,14 +166,26 @@ function Test-Capture([string] $Case, [string] $Failure) {
         'stderr-limit' {
             if ($stderr.Length -ne 16MB) { throw 'Missing stderr prefix' }
         }
+        'failed' {
+            $errors = $encoding.GetBytes("private-stderr`r`n" + ('x' * 1543)) + [byte[]]::new(128KB + 1)
+            if (![Linq.Enumerable]::SequenceEqual[byte]($stderr, [byte[]]$errors)) {
+                throw 'Lost diagnostics around the unsuccessful build record'
+            }
+        }
+        'multi-cancel' {
+            if ($received.Count -ne 1) { throw 'Notified another artifact after cancellation' }
+        }
+        'digest-cancel' {
+            if (!$wasCancelled) { throw 'Did not reach the cancellation boundary' }
+        }
         'exit' {
             if (!$stdout.Length -or !$stderr.Length) { throw 'Missing failure diagnostics' }
         }
         'existing' {
             if ($encoding.GetString($stderr) -cne 'held') { throw 'Replaced existing evidence' }
         }
-        'cancel' {
-            if ($received.Count -ne 1) { throw 'Cancellation did not follow the live artifact' }
+        { $_ -in 'cancel', 'pipe-cancel', 'pipe-timeout' } {
+            if ($received.Count -ne 1) { throw 'Did not observe the live artifact' }
             [IO.File]::Open((Join-Path $dir 'active'), 'Open', 'Read', 'None').Dispose()
         }
     }
@@ -128,6 +193,14 @@ function Test-Capture([string] $Case, [string] $Failure) {
 }
 
 try {
+    Test-Capture 'conflict' 'Invalid Cargo JSON message'
+    Test-Capture 'reverse' 'Invalid Cargo JSON message'
+    Test-Capture 'reason' 'Invalid Cargo JSON message'
+    Test-Capture 'comma' 'Invalid Cargo JSON message'
+    Test-Capture 'quote' 'Invalid Cargo JSON message'
+    Test-Capture 'embedded-nul' 'Cargo build completion is missing'
+    Test-Capture 'multi-cancel' 'Windows Cargo capture cancelled'
+    Test-Capture 'digest-cancel' 'Windows Cargo capture cancelled'
     Test-Capture 'mixed'
     Test-Capture 'exact'
     Test-Capture 'stdout-limit' 'Windows Cargo stdout exceeds the evidence limit'
@@ -142,10 +215,14 @@ try {
     Test-Capture 'exit' 'Windows Cargo build failed (exit 17)'
     Test-Capture 'existing' 'Could not create Windows Cargo evidence files'
     Test-Capture 'cancel' 'Windows Cargo capture cancelled'
-    @{ passed = $passed.Count; cases = $passed.ToArray() } | ConvertTo-Json -Compress
+    Test-Capture 'pipe-cancel' 'Windows Cargo capture cancelled'
+    Test-Capture 'pipe-timeout' 'Windows Cargo pipes did not close'
 } finally {
-    if ([IO.Path]::GetDirectoryName($root) -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())) {
+    $scratch = Get-Item -LiteralPath $root
+    if ($scratch.Parent.FullName -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -or
+        !$scratch.Name.StartsWith('cargo capture ') -or $scratch.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
         throw 'Unexpected Cargo test directory'
     }
-    [IO.Directory]::Delete($root, $true)
+    [IO.Directory]::Delete($scratch.FullName, $true)
 }
+@{ passed = $passed.Count; cases = $passed.ToArray() } | ConvertTo-Json -Compress
