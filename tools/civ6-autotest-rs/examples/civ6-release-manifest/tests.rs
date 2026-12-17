@@ -302,6 +302,73 @@ fn preserves_an_existing_manifest_file() {
 }
 
 #[test]
+fn compose_binds_pe_bytes_even_when_fresh_builds_have_identical_cargo_output() {
+    let f = Fixture::new(3, 3, 3);
+    let log = f.log();
+    let report = json!({
+        "cargo_stdout_sha256": f.pe.cargo_stdout_sha256,
+        "artifacts": f.pe.artifacts,
+    });
+    let current = serde_json::to_vec(&report).unwrap();
+    let mut old = report.clone();
+    old["artifacts"][2]["sha256"] = json!(HASH);
+    let stale = serde_json::to_vec(&old).unwrap();
+    assert_eq!(current.len(), stale.len());
+
+    let mut proof = serde_json::to_value(f.proof(std::slice::from_ref(&log))).unwrap();
+    proof["pe_verification_sha256"] = json!([sha256(&current)]);
+    let temp = tempfile::tempdir().unwrap();
+    let path = |name: &str| temp.path().join(name);
+    std::fs::write(path("proof"), serde_json::to_vec(&proof).unwrap()).unwrap();
+    std::fs::write(path("inventory"), &f.inventory).unwrap();
+    std::fs::write(path("metadata"), &f.metadata).unwrap();
+    std::fs::write(path("cargo"), log).unwrap();
+    let attempt = || {
+        run(Action::Compose {
+            build_proof: path("proof"),
+            source_inventory: path("inventory"),
+            cargo_metadata: path("metadata"),
+            logs: vec![path("cargo")],
+            pe: vec![path("pe")],
+            output: path("manifest"),
+        })
+    };
+
+    std::fs::write(path("pe"), stale).unwrap();
+    assert_eq!(
+        attempt().unwrap_err(),
+        "PE verification digest differs from the build proof"
+    );
+    assert!(!path("manifest").exists());
+    std::fs::write(path("pe"), current).unwrap();
+    assert_eq!(attempt().unwrap(), ExitCode::SUCCESS);
+    let manifest: Value = read_json(&path("manifest")).unwrap();
+    assert_eq!(
+        manifest["artifacts"][2]["verification"]["release"],
+        report["artifacts"][2]
+    );
+    assert!(manifest["build"].get("pe_verification_sha256").is_none());
+}
+
+#[test]
+fn pe_report_digests_must_match_once_each_in_any_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = br#"{"cargo_stdout_sha256":"first","artifacts":[]}"#;
+    let other = br#"{"cargo_stdout_sha256":"second","artifacts":[]}"#;
+    let paths = [dir.path().join("first"), dir.path().join("second")];
+    std::fs::write(&paths[0], report).unwrap();
+    std::fs::write(&paths[1], other).unwrap();
+    let hashes = [sha256(other), sha256(report)];
+    assert_eq!(read_pe_reports(&paths, &hashes).unwrap().len(), 2);
+    assert!(read_pe_reports(&[], &[]).unwrap().is_empty());
+    assert!(read_pe_reports(&paths, &[]).is_err());
+    assert!(read_pe_reports(&paths[..1], &hashes).is_err());
+    assert!(read_pe_reports(&paths, &[sha256(report), sha256(report)]).is_err());
+    std::fs::write(&paths[1], report).unwrap();
+    assert!(read_pe_reports(&paths, &hashes).is_err());
+}
+
+#[test]
 fn binds_each_pe_report_to_its_own_cargo_build_phase() {
     let f = Fixture::new(5, 5, 5);
     let mut host_records = f.records[..3].to_vec();

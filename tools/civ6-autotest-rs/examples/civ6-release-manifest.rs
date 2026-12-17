@@ -86,6 +86,15 @@ struct BuildProof {
     cargo_stdout_sha256: Vec<String>,
 }
 
+// These digests are inputs to compose, not part of the published manifest.
+#[derive(Deserialize)]
+struct ComposeProof {
+    #[serde(flatten)]
+    build: BuildProof,
+    #[serde(default)]
+    pe_verification_sha256: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ReleaseArtifact {
     target: String,
@@ -871,6 +880,7 @@ enum Action {
         cargo_metadata: PathBuf,
         #[arg(long = "cargo-output", required = true)]
         logs: Vec<PathBuf>,
+        /// Each report must be pinned in the build proof's pe_verification_sha256 array.
         #[arg(long = "pe-verification")]
         pe: Vec<PathBuf>,
         #[arg(long)]
@@ -913,6 +923,25 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     serde_json::from_slice(&read(path)?).map_err(|error| format!("Invalid evidence JSON ({error})"))
 }
 
+fn read_pe_reports(paths: &[PathBuf], expected: &[String]) -> Result<Vec<PeVerification>, String> {
+    // Two fresh Cargo builds can emit identical JSON for different EXE bytes.
+    // Check each raw report once and deserialize the exact bytes we hashed.
+    let mut remaining: HashSet<_> = expected.iter().map(String::as_str).collect();
+    if paths.len() != expected.len() || remaining.len() != expected.len() {
+        return Err("Expected one distinct PE verification digest per report".into());
+    }
+    paths
+        .iter()
+        .map(|path| {
+            let bytes = read(path)?;
+            if !remaining.remove(sha256(&bytes).as_str()) {
+                return Err("PE verification digest differs from the build proof".into());
+            }
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid PE verification JSON".into())
+        })
+        .collect()
+}
+
 fn print_json(value: &impl Serialize) -> Result<(), String> {
     use std::io::Write;
     let mut stdout = io::stdout().lock();
@@ -949,17 +978,14 @@ fn run(command: Action) -> Result<ExitCode, String> {
             pe,
             output,
         } => {
-            let proof = read_json(&build_proof)?;
+            let proof: ComposeProof = read_json(&build_proof)?;
             let logs = logs
                 .iter()
                 .map(|path| read(path))
                 .collect::<Result<Vec<_>, _>>()?;
-            let reports = pe
-                .iter()
-                .map(|path| read_json(path))
-                .collect::<Result<Vec<_>, _>>()?;
+            let reports = read_pe_reports(&pe, &proof.pe_verification_sha256)?;
             let manifest = compose(
-                proof,
+                proof.build,
                 &read(&source_inventory)?,
                 &read(&cargo_metadata)?,
                 &logs,
