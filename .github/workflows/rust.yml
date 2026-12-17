@@ -190,6 +190,7 @@ jobs:
             PeVerificationSha256 = $env:CIV6_RELEASE_PE_SHA256
             PackageInputs = Join-Path $env:RUNNER_TEMP 'civ6-verified-package-inputs'
             OutputDirectory = Join-Path $env:RUNNER_TEMP 'civ6-windows-bundle'
+            JobSummary = $env:GITHUB_STEP_SUMMARY
             StepOutput = $env:GITHUB_OUTPUT
           }
           & ./.github/scripts/civ6-prepare-windows-bundle.ps1 @bundle
