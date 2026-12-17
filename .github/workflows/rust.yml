@@ -87,6 +87,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not capture the Windows Cargo metadata' }
           $digest = (Get-FileHash -LiteralPath $metadata -Algorithm SHA256).Hash.ToLowerInvariant()
           "metadata_sha256=$digest" >> $env:GITHUB_OUTPUT
+      - name: Test Windows packaging with offline Cargo directory sources
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tools = @{
+            InventoryTool = Join-Path $env:RUNNER_TEMP 'civ6-build-inputs.exe'
+            Verifier = './tools/target/release/civ6-verify-windows-image.exe'
+            ManifestTool = './tools/target/release/examples/civ6-release-manifest.exe'
+          }
+          & ./.github/scripts/tests/civ6-windows-directory-source.Tests.ps1 @tools
       - name: Verify Windows release source inputs
         id: release_inputs
         if: runner.os == 'Windows'
