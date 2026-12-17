@@ -85,7 +85,8 @@ if ($status -eq 3) {
     'bundle_ready=false' | Out-File -LiteralPath $StepOutput -Encoding utf8 -Append
     @{ bundle_ready = $false; blockers = $summary.blockers } | ConvertTo-Json -Depth 5 -Compress
     # Only the product preparation step opts in. Keep synthetic runs out of its summary.
-    if ($JobSummary -and $JobSummary -ne $StepOutput) {
+    if ($IsWindows -and $JobSummary -and $JobSummary -ne $StepOutput) {
+        $outputGuard = $null
         try {
             $products = @(
                 'civ6-autotest.exe', 'civ6-startup-diagnostics.exe', 'civ6-bootstrap-scene.exe',
@@ -105,10 +106,15 @@ if ($status -eq 3) {
             if ($details.Count -ne @($summary.blockers).Count) {
                 $details += '- Additional verification details unavailable'
             }
+            # OpenRead shares only reads on Windows. Keep the step output protected
+            # through the append, even if the summary path is a hard link to it.
+            $outputGuard = [IO.File]::OpenRead((Get-Item -LiteralPath $StepOutput -Force).FullName)
             @('**Windows product ZIP was not created.**', '') + $details |
                 Out-File -LiteralPath $JobSummary -Encoding utf8 -Append
         } catch {
             Write-Warning 'Could not record the incomplete Windows ZIP in the job summary.' -WarningAction Continue
+        } finally {
+            if ($outputGuard) { $outputGuard.Dispose() }
         }
     }
     exit 0

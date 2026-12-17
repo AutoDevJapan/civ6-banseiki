@@ -304,6 +304,26 @@ function Test-PackageResult($Bundle, $Summary, $Receipt, $Readback, $Compiled) {
     $files.Count
 }
 
+function Test-SummaryAliases($Bundle) {
+    # Reuse the same verified inputs. Only the output paths change.
+    foreach ($kind in 'separators', 'hardlink') {
+        $probe = $Bundle.Clone()
+        $probe.OutputDirectory = "$($Bundle.OutputDirectory)-$kind"
+        $probe.StepOutput = "$($Bundle.StepOutput)-$kind"
+        $probe.JobSummary = $probe.StepOutput.Replace('\', '/')
+        if ($kind -ceq 'hardlink') {
+            [IO.File]::WriteAllText($probe.StepOutput, '')
+            $probe.JobSummary = "$($probe.StepOutput)-link"
+            $null = New-Item -ItemType HardLink -Path $probe.JobSummary -Target $probe.StepOutput
+        }
+        $result = & "$scripts/civ6-prepare-windows-bundle.ps1" @probe 3> $null | ConvertFrom-Json -NoEnumerate
+        if ($LASTEXITCODE -ne 0 -or ![object]::Equals($result.bundle_ready, $false) -or
+            ![object]::Equals([IO.File]::ReadAllText($probe.StepOutput), 'bundle_ready=false' + [Environment]::NewLine)) {
+            throw "Expected only the machine result for a summary alias ($kind)"
+        }
+    }
+}
+
 function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile, [string] $JobSummary) {
     $populated = $Mode -ceq 'populated'
     $dir = Join-Path $root $Mode
@@ -379,6 +399,7 @@ function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile, [string
         if ($JobSummary) { $bundle.JobSummary = $JobSummary }
         $result = & "$scripts/civ6-prepare-windows-bundle.ps1" @bundle | ConvertFrom-Json -NoEnumerate
         $verifiedCount = Test-PackageResult $bundle $result $recorded $readback $compiled
+        if ($JobSummary) { Test-SummaryAliases $bundle }
         [ordered]@{
             checksums = $checksumCount
             source_change_rejected = $true
