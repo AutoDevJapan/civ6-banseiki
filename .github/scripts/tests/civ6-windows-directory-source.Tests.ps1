@@ -82,11 +82,11 @@ function Get-ChecksumCount([string] $Inventory, [string] $Mode) {
     $map.Count
 }
 
-function Test-DependencySource([string] $CargoOutput) {
+function Read-CargoArtifacts([string] $CargoOutput, [bool] $ExpectOverride) {
+    $artifacts = @(Get-Content -LiteralPath $CargoOutput -Encoding utf8 | ConvertFrom-Json |
+        Where-Object reason -CEQ 'compiler-artifact')
     # The same package name can resolve to a different directory source.
-    $records = @(Get-Content -LiteralPath $CargoOutput -Encoding utf8 | ConvertFrom-Json | Where-Object {
-        $_.reason -ceq 'compiler-artifact' -and $_.target.name -ceq 'fixture_only'
-    })
+    $records = @($artifacts | Where-Object { $_.target.name -ceq 'fixture_only' })
     if ($records.Count -ne 1 -or $records[0].target.kind.Count -ne 1 -or $records[0].target.kind[0] -cne 'lib') {
         throw 'Expected exactly one fixture_only library in the Cargo build'
     }
@@ -96,6 +96,23 @@ function Test-DependencySource([string] $CargoOutput) {
         ![string]::Equals($record.target.src_path, (Join-Path $package 'src/lib.rs'), [StringComparison]::OrdinalIgnoreCase)) {
         throw "Cargo did not build fixture_only from $dependency"
     }
+
+    $executables = @{}
+    foreach ($target in $targets) {
+        $matchesForTarget = @($artifacts | Where-Object { $_.target.name -ceq $target })
+        if ($matchesForTarget.Count -ne 1) { throw "Expected one Cargo artifact for $target" }
+        $artifact = $matchesForTarget[0]
+        $profile = $artifact.profile
+        if ($ExpectOverride -and (
+            ![object]::Equals($profile.opt_level, '0') -or
+            ![object]::Equals($profile.debuginfo, 'line-tables-only') -or
+            ![object]::Equals($profile.debug_assertions, $true) -or
+            ![object]::Equals($profile.overflow_checks, $false))) {
+            throw "Cargo did not apply the fixture package override to $target"
+        }
+        $executables[$target] = $artifact
+    }
+    $executables
 }
 
 function Test-ChangedDependency([bool] $Populated) {
@@ -132,7 +149,7 @@ function Test-ChangedDependency([bool] $Populated) {
     }
 }
 
-function Test-PackageResult($Bundle, $Summary, $Receipt) {
+function Test-PackageResult($Bundle, $Summary, $Receipt, $Readback, $Compiled) {
     $missing = @('civ6_native_bridge_rs.dll', 'civ6_bootstrap_rs.dll')
     if ($Summary.bundle_ready -isnot [bool] -or $Summary.bundle_ready -or @($Summary.blockers).Count -ne 2 -or
         (Compare-Object $missing $Summary.blockers.file -CaseSensitive) -or
@@ -156,15 +173,26 @@ function Test-PackageResult($Bundle, $Summary, $Receipt) {
         throw 'Expected exactly three verified executables'
     }
     $pe = Get-Content -LiteralPath $Bundle.PeVerification -Raw | ConvertFrom-Json
+    if ($Readback.cargo_stdout_sha256 -cne $Receipt.cargo_stdout_sha256 -or
+        $pe.cargo_stdout_sha256 -cne $Receipt.cargo_stdout_sha256) {
+        throw 'Windows image reports refer to different Cargo output'
+    }
     foreach ($entry in $verified) {
         $name = "$($entry.target).exe"
         $built = Get-Item -LiteralPath (Join-Path $release $name)
         $staged = Get-Item -LiteralPath (Join-Path $Bundle.PackageInputs $name)
         $hash = Get-Digest $built.FullName
-        $initial = @($Receipt.artifacts | Where-Object file -CEQ $name)
-        $checked = @($pe.artifacts | Where-Object file -CEQ $name)
-        if ($initial.Count -ne 1 -or $checked.Count -ne 1) { throw "Expected one record per stage for $name" }
-        foreach ($record in $initial[0], $checked[0], $entry.verification.release) {
+        $artifact = $Compiled[$entry.target]
+        $records = foreach ($report in $Receipt, $pe, $Readback) {
+            $items = @($report.artifacts | Where-Object file -CEQ $name)
+            if ($items.Count -ne 1) { throw "Expected one record per stage for $name" }
+            $items[0]
+        }
+        foreach ($record in ($records + $entry.verification.release)) {
+            if (![object]::Equals($record.opt_level, $artifact.profile.opt_level) -or
+                ![object]::Equals($record.fresh, $artifact.fresh)) {
+                throw "Release record differs from the Cargo build for $name"
+            }
             if ($record.bytes -isnot [long] -or $record.bytes -ne $built.Length -or $record.bytes -ne $staged.Length) {
                 throw "Incorrect byte count for $name"
             }
@@ -173,16 +201,21 @@ function Test-PackageResult($Bundle, $Summary, $Receipt) {
             }
         }
         $cargo = $entry.verification.cargo
+        foreach ($field in 'opt_level', 'debuginfo', 'debug_assertions', 'overflow_checks', 'test') {
+            if (!$cargo.profile.PSObject.Properties[$field] -or
+                ![object]::Equals($cargo.profile.$field, $artifact.profile.$field)) {
+                throw "Manifest profile field $field differs from Cargo for $name"
+            }
+        }
         if ($entry.kind -cne 'exe' -or $entry.file -cne $name -or (Get-Digest $staged.FullName) -cne $hash -or
-            $cargo.cargo_stdout_sha256 -cne $Receipt.cargo_stdout_sha256 -or $cargo.profile.opt_level -cne 's' -or
-            !$cargo.profile.overflow_checks) {
+            $cargo.cargo_stdout_sha256 -cne $Receipt.cargo_stdout_sha256) {
             throw "Unexpected release evidence for $name"
         }
     }
     $verified.Count
 }
 
-function Test-DirectorySource([string] $Mode) {
+function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile) {
     $populated = $Mode -ceq 'populated'
     $dir = Join-Path $root $Mode
     $source = [IO.Directory]::CreateDirectory((Join-Path $dir 'source')).FullName
@@ -209,6 +242,16 @@ function Test-DirectorySource([string] $Mode) {
             CargoOutput = Join-Path $dir 'cargo.jsonl'
             CargoErrors = Join-Path $dir 'cargo.stderr'
         }
+        # Reuse the second build to exercise a package override. The dependency
+        # keeps the workspace profile and must not supply the EXE settings.
+        if ($OverrideProfile) {
+            $build.CargoArguments += @(
+                '--config', 'profile.release.package.civ6-autotest-rs.opt-level=0',
+                '--config', 'profile.release.package.civ6-autotest-rs.debug="line-tables-only"',
+                '--config', 'profile.release.package.civ6-autotest-rs.debug-assertions=true',
+                '--config', 'profile.release.package.civ6-autotest-rs.overflow-checks=false'
+            )
+        }
         $digest = & "$scripts/civ6-capture-windows-cargo.ps1" @build
         $receipt = Join-Path $dir 'receipt.json'
         $sha = & $Verifier capture-cargo-exes $build.CargoOutput $release $receipt
@@ -216,7 +259,7 @@ function Test-DirectorySource([string] $Mode) {
         if ($recorded.cargo_stdout_sha256 -cne $digest) {
             throw 'Cargo output differs from the captured bytes'
         }
-        Test-DependencySource $build.CargoOutput
+        $compiled = Read-CargoArtifacts $build.CargoOutput $OverrideProfile.IsPresent
 
         $metadata = Join-Path $dir 'metadata.json'
         & $CargoCommand metadata --offline --locked --manifest-path tools/Cargo.toml --no-deps --format-version 1 > $metadata 2> "$dir/metadata.stderr"
@@ -228,6 +271,7 @@ function Test-DirectorySource([string] $Mode) {
         $pe = Join-Path $dir 'verified.json'
         $inputs = Join-Path $dir 'inputs'
         & $Verifier cargo-exes $build.CargoOutput $release --receipt $receipt --receipt-sha256 $sha --package-input-dir $inputs > $pe
+        $readback = & $Verifier verified-package-inputs $inputs --receipt $receipt --receipt-sha256 $sha | ConvertFrom-Json
         $bundle = @{
             ManifestTool = $ManifestTool
             SourceSha = $head
@@ -244,7 +288,7 @@ function Test-DirectorySource([string] $Mode) {
             StepOutput = Join-Path $dir 'test-outputs'
         }
         $result = & "$scripts/civ6-prepare-windows-bundle.ps1" @bundle | ConvertFrom-Json
-        $verifiedCount = Test-PackageResult $bundle $result $recorded
+        $verifiedCount = Test-PackageResult $bundle $result $recorded $readback $compiled
         [ordered]@{
             checksums = $checksumCount
             source_change_rejected = $true
@@ -259,7 +303,7 @@ function Test-DirectorySource([string] $Mode) {
 $originalTarget = $env:CARGO_TARGET_DIR
 $root = [IO.Directory]::CreateTempSubdirectory('cargo directory source ').FullName
 try {
-    $cases = @((Test-DirectorySource 'empty'), (Test-DirectorySource 'populated'))
+    $cases = @((Test-DirectorySource 'empty'), (Test-DirectorySource 'populated' -OverrideProfile))
 } finally {
     $env:CARGO_TARGET_DIR = $originalTarget
     $scratch = Get-Item -LiteralPath $root
