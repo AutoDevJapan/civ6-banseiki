@@ -881,25 +881,27 @@ const COMPOSE_HELP: &str = r#"1. Keep the proof from EXE verification (PowerShel
    rebuild and verify again. Set $dir to the full path of a fresh folder
    with legacy-proof.json, cargo.jsonl, receipt.json and the verifier.
 
-   $ErrorActionPreference = 'Stop'
-   $proof = Get-Content -Raw "$dir/legacy-proof.json" |
-       ConvertFrom-Json -AsHashtable
-   if ($proof.Keys -contains 'pe_verification_sha256') {
-       throw 'Use the saved proof unchanged in step 2'
+   & {
+       $ErrorActionPreference = 'Stop'
+       $proof = Get-Content -Raw -LiteralPath "$dir/legacy-proof.json" |
+           ConvertFrom-Json -AsHashtable
+       if ($proof.Keys -contains 'pe_verification_sha256') {
+           throw 'Use the saved proof unchanged in step 2'
+       }
+       $head = git rev-parse HEAD
+       if ($LASTEXITCODE -ne 0 -or $head -cne $proof.source_sha) {
+           throw 'Check out the original build commit'
+       }
+       $report = & "$dir/civ6-verify-windows-image.exe" cargo-exes `
+           "$dir/cargo.jsonl" $release --receipt "$dir/receipt.json" `
+           --receipt-sha256 $receiptSha
+       if ($LASTEXITCODE -ne 0) { throw 'EXE verification failed' }
+       $report | Out-File -LiteralPath "$dir/verified.json" -Encoding utf8 -NoClobber
+       $pe = Get-FileHash -LiteralPath "$dir/verified.json" -Algorithm SHA256
+       $proof.Add('pe_verification_sha256', @($pe.Hash.ToLowerInvariant()))
+       $proof | ConvertTo-Json -Depth 8 |
+           Out-File -LiteralPath "$dir/build-proof.json" -Encoding utf8 -NoClobber
    }
-   $head = git rev-parse HEAD
-   if ($LASTEXITCODE -ne 0 -or $head -cne $proof.source_sha) {
-       throw 'Check out the original build commit'
-   }
-   $report = & "$dir/civ6-verify-windows-image.exe" cargo-exes `
-       "$dir/cargo.jsonl" $release --receipt "$dir/receipt.json" `
-       --receipt-sha256 $receiptSha
-   if ($LASTEXITCODE -ne 0) { throw 'EXE verification failed' }
-   $report | Out-File "$dir/verified.json" -Encoding utf8 -NoClobber
-   $pe = Get-FileHash -LiteralPath "$dir/verified.json" -Algorithm SHA256
-   $proof.Add('pe_verification_sha256', @($pe.Hash.ToLowerInvariant()))
-   $proof | ConvertTo-Json -Depth 8 |
-       Out-File "$dir/build-proof.json" -Encoding utf8 -NoClobber
 
    Hash the entire report immediately after saving it, including whitespace
    and line endings. EXE, receipt and Cargo log hashes cannot replace it.
