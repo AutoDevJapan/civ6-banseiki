@@ -304,7 +304,7 @@ function Test-PackageResult($Bundle, $Summary, $Receipt, $Readback, $Compiled) {
     $files.Count
 }
 
-function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile) {
+function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile, [string] $JobSummary) {
     $populated = $Mode -ceq 'populated'
     $dir = Join-Path $root $Mode
     $source = [IO.Directory]::CreateDirectory((Join-Path $dir 'source')).FullName
@@ -376,6 +376,7 @@ function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile) {
             OutputDirectory = Join-Path $dir 'bundle'
             StepOutput = Join-Path $dir 'test-outputs'
         }
+        if ($JobSummary) { $bundle.JobSummary = $JobSummary }
         $result = & "$scripts/civ6-prepare-windows-bundle.ps1" @bundle | ConvertFrom-Json -NoEnumerate
         $verifiedCount = Test-PackageResult $bundle $result $recorded $readback $compiled
         [ordered]@{
@@ -390,10 +391,35 @@ function Test-DirectorySource([string] $Mode, [switch] $OverrideProfile) {
 }
 
 $originalTarget = $env:CARGO_TARGET_DIR
+$originalSummary = $env:GITHUB_STEP_SUMMARY
 $root = [IO.Directory]::CreateTempSubdirectory('cargo directory source ').FullName
 try {
-    $cases = @((Test-DirectorySource 'empty'), (Test-DirectorySource 'populated' -OverrideProfile))
+    # Keep both fixtures away from the real job summary, even if the script starts using the environment.
+    $jobFile = Join-Path $root 'job.md'
+    $env:GITHUB_STEP_SUMMARY = $jobFile
+    [IO.File]::WriteAllText($jobFile, 'Existing job summary')
+    $summaryFile = Join-Path $root 'fixture.md'
+    Set-Content -LiteralPath $summaryFile -Encoding utf8 -Value 'Earlier step'
+    $cases = @(
+        Test-DirectorySource 'empty' -JobSummary $summaryFile
+        Test-DirectorySource 'populated' -OverrideProfile
+    )
+    $expected = @(
+        'Earlier step'
+        '**Windows product ZIP was not created.**'
+        ''
+        '- `civ6_native_bridge_rs.dll` — Cargo target missing'
+        '- `civ6_bootstrap_rs.dll` — Cargo target missing'
+        ''
+    ) -join [Environment]::NewLine
+    if (![object]::Equals([IO.File]::ReadAllText($summaryFile), $expected)) {
+        throw 'Expected the missing Windows ZIP and both DLL targets after the earlier summary line'
+    }
+    if (![object]::Equals([IO.File]::ReadAllText($jobFile), 'Existing job summary')) {
+        throw 'Directory source tests must not write to the job summary'
+    }
 } finally {
+    $env:GITHUB_STEP_SUMMARY = $originalSummary
     $env:CARGO_TARGET_DIR = $originalTarget
     $scratch = Get-Item -LiteralPath $root
     if ($scratch.Parent.FullName -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -or

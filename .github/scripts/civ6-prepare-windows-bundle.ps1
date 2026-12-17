@@ -12,7 +12,8 @@ param(
     [Parameter(Mandatory)][string]$PeVerificationSha256,
     [Parameter(Mandatory)][string]$PackageInputs,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [Parameter(Mandatory)][string]$StepOutput
+    [Parameter(Mandatory)][string]$StepOutput,
+    [string]$JobSummary
 )
 
 $ErrorActionPreference = 'Stop'
@@ -83,6 +84,33 @@ if ($status -eq 3) {
     }
     'bundle_ready=false' | Out-File -LiteralPath $StepOutput -Encoding utf8 -Append
     @{ bundle_ready = $false; blockers = $summary.blockers } | ConvertTo-Json -Depth 5 -Compress
+    # Only the product preparation step opts in. Keep synthetic runs out of its summary.
+    if ($JobSummary -and $JobSummary -ne $StepOutput) {
+        try {
+            $products = @(
+                'civ6-autotest.exe', 'civ6-startup-diagnostics.exe', 'civ6-bootstrap-scene.exe',
+                'civ6_native_bridge_rs.dll', 'civ6_bootstrap_rs.dll'
+            )
+            $details = @()
+            foreach ($file in $products) {
+                $items = @($summary.blockers | Where-Object { [object]::Equals($_.file, $file) })
+                if ($items.Count -ne 1) { continue }
+                $reason = $items[0].reason
+                $statusText = if ([object]::Equals($reason, 'cargo_target_missing')) { 'Cargo target missing' }
+                              elseif ([object]::Equals($reason, 'cargo_artifact_missing')) { 'Cargo output missing' }
+                              elseif ([object]::Equals($reason, 'pe_verification_missing')) { 'PE verification missing' }
+                              else { 'Verification incomplete' }
+                $details += '- `{0}` — {1}' -f $file, $statusText
+            }
+            if ($details.Count -ne @($summary.blockers).Count) {
+                $details += '- Additional verification details unavailable'
+            }
+            @('**Windows product ZIP was not created.**', '') + $details |
+                Out-File -LiteralPath $JobSummary -Encoding utf8 -Append
+        } catch {
+            Write-Warning 'Could not record the incomplete Windows ZIP in the job summary.' -WarningAction Continue
+        }
+    }
     exit 0
 }
 if ($summary.artifact_coverage -cne 'all_roles_verified' -or $summary.verified_package_images -ne 5 -or @($summary.blockers).Count -ne 0) {
