@@ -30,6 +30,8 @@ jobs:
         shell: pwsh
         run: |
           pwsh -NoLogo -NoProfile -File .github/scripts/tests/civ6-windows-artifact.Tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoLogo -NoProfile -File .github/scripts/tests/civ6-capture-windows-cargo.Tests.ps1
           exit $LASTEXITCODE
       - name: Install Rust
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt
@@ -58,13 +60,16 @@ jobs:
           $arguments = @('build', '--locked', '--release', '--manifest-path', 'tools/Cargo.toml', '--workspace', '--bins')
           if ($IsWindows) {
             $records = Join-Path $env:RUNNER_TEMP 'civ6-release-cargo.jsonl'
-            cargo @arguments --message-format=json-render-diagnostics > $records
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $buildErrors = Join-Path $env:RUNNER_TEMP 'civ6-release-cargo.stderr.log'
+            $cargoSha = & ./.github/scripts/civ6-capture-windows-cargo.ps1 -CargoArguments $arguments -CargoOutput $records -CargoErrors $buildErrors
             $receipt = Join-Path $env:RUNNER_TEMP 'civ6-release-outputs.json'
             $release = './tools/target/release'
             $verifier = Join-Path $release 'civ6-verify-windows-image.exe'
             $sha256 = & $verifier capture-cargo-exes $records $release $receipt
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ((Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json).cargo_stdout_sha256 -cne $cargoSha) {
+              throw 'Cargo output differs from the Windows capture'
+            }
             "receipt_sha256=$sha256" >> $env:GITHUB_OUTPUT
           } else {
             cargo @arguments
