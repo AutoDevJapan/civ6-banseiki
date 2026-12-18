@@ -41,6 +41,31 @@ tools/target/release/civ6-autotest.exe tools/civ6-autotest/scenarios/bundle0-loa
 
 `--check` はシナリオの形式だけを検査する。実機を使うときは、[共有の実行ツール](tooling/civ6-live-rust-driver.md) に従って `D:/CC/Tools/civ6-live/live_chain.exe` を通す。ゲームを使っている担当がいる場合は共有ロックで待ち、他の担当が待っていれば30分の期限で譲る。実行後は Civ6 を終了する。
 
+## Windowsのビルド結果と製品ZIP
+
+[Windowsジョブ](../.github/workflows/rust.yml) が成功しても、製品ZIPを作成できたとは限りません。
+現在の `--workspace --bins` では実行ファイルをビルドし、梱包用に `civ6-autotest.exe`、`civ6-startup-diagnostics.exe`、`civ6-bootstrap-scene.exe` の3本を検証してコピーします。
+[製品ZIP](https://github.com/AutoDevJapan/civ6-banseiki/issues/155) には、さらに `civ6_native_bridge_rs.dll` と `civ6_bootstrap_rs.dll` が必要です。
+現在のワークスペースには両DLLのビルド対象がありません。
+
+[梱包準備](../.github/scripts/civ6-prepare-windows-bundle.ps1) が `bundle_ready=false` を返したら、ファイルごとに不足の理由を確認します。
+
+| 理由 | 不足しているもの |
+| --- | --- |
+| `cargo_target_missing` | Cargoのワークスペースに必要なパッケージまたは対象の定義がない |
+| `cargo_artifact_missing` | 対象の定義はあるが、今回のCargo出力に成果物の記録がない |
+| `pe_verification_missing` | 成果物の記録はあるが、対応するWindows実行形式（PE）の検証記録がない |
+
+[オフラインテスト](../tools/civ6-autotest-rs/examples/civ6-release-manifest/tests.rs) では、両DLLについて上の3状態と検証済みの計4状態を組み合わせます。
+合成データで5本分の記録が揃う場合にだけテスト用ZIPを作ります。
+この結果は製品DLLのビルドや動作を証明しません。
+
+正式な梱包を再開するには、両DLLの生成元と利用側の仕様を確定し、同じソースとロックファイルから5本をビルドします。
+各ファイルを今回のCargo出力とPE検証記録に結び付け、梱包用コピーの長さとSHA-256がその記録と一致することを確認します。
+現在、Actionsへのアップロードは無効です。
+5本と `manifest.json`、`cargo-artifacts.json` の計7件が揃っても、検証前のダウンロードを防げる配布経路が整うまで公開を保留します。
+配布前に [受領側](../.github/scripts/civ6-receive-windows-artifact.ps1) でリポジトリ、ワークフロー、実行IDと試行番号、ジョブとチェック実行ID、コミット、成果物ID、ZIPの長さとサーバー側のSHA-256を照合します。
+
 ## 削除前に確認した実機の結果
 
 `bundle0-load-save.json` は Rust の実行器で、Steam からの再起動、MOD の有効化、開始、通常の手番進行、撮影、保存、メニューへの退出、読込、再進行まで完走した。
