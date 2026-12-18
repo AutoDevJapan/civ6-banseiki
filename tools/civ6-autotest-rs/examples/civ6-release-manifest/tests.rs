@@ -62,6 +62,15 @@ struct Fixture {
     pe: PeVerification,
 }
 
+// Each stage requires all preceding evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum DllEvidence {
+    Undeclared,
+    Declared,
+    Built,
+    Verified,
+}
+
 impl Fixture {
     fn new(declared: usize, built: usize, verified: usize) -> Self {
         let mut declared_packages = Vec::new();
@@ -141,6 +150,34 @@ impl Fixture {
 
     fn log(&self) -> Vec<u8> {
         cargo_log(&self.records)
+    }
+
+    fn limit_dll_evidence(&mut self, bridge: DllEvidence, bootstrap: DllEvidence) {
+        let mut metadata: Value = serde_json::from_slice(&self.metadata).unwrap();
+        for (file, state) in [
+            (NATIVE_BRIDGE_DLL_NAME, bridge),
+            (BOOTSTRAP_DLL_NAME, bootstrap),
+        ] {
+            let role = PRODUCTS.iter().find(|role| role.file == file).unwrap();
+            if state < DllEvidence::Declared {
+                metadata["workspace_members"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|id| id != role.package);
+                metadata["packages"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|p| p["name"] != role.package);
+            }
+            if state < DllEvidence::Built {
+                self.records.retain(|r| r["target"]["name"] != role.target);
+            }
+            if state < DllEvidence::Verified {
+                self.pe.artifacts.retain(|a| a.file != file);
+            }
+        }
+        self.metadata = serde_json::to_vec(&metadata).unwrap();
+        self.pe.cargo_stdout_sha256 = sha256(&self.log());
     }
 
     fn proof(&self, logs: &[Vec<u8>]) -> BuildProof {
@@ -397,7 +434,7 @@ fn binds_each_pe_report_to_its_own_cargo_build_phase() {
     );
 }
 
-fn package_fixture() -> (tempfile::TempDir, Vec<u8>, Vec<u8>) {
+fn staged_fixture() -> (tempfile::TempDir, Fixture) {
     let directory = tempfile::tempdir().unwrap();
     let mut fixture = Fixture::new(5, 5, 5);
     for (index, release) in fixture.pe.artifacts.iter_mut().enumerate() {
@@ -405,6 +442,11 @@ fn package_fixture() -> (tempfile::TempDir, Vec<u8>, Vec<u8>) {
         release.sha256 = sha256(&bytes);
         std::fs::write(directory.path().join(&release.file), bytes).unwrap();
     }
+    (directory, fixture)
+}
+
+fn package_fixture() -> (tempfile::TempDir, Vec<u8>, Vec<u8>) {
+    let (directory, fixture) = staged_fixture();
     let manifest = fixture.compose().unwrap();
     let mut serialized = serde_json::to_vec_pretty(&manifest).unwrap();
     serialized.push(b'\n');
@@ -532,24 +574,58 @@ fn prepares_seven_exact_zip_entries_from_verified_package_inputs() {
 }
 
 #[test]
-fn incomplete_build_proof_leaves_no_bundle() {
-    let (directory, _, _) = package_fixture();
-    let incomplete = Fixture::new(3, 3, 3);
-    let manifest = serde_json::to_vec(&incomplete.compose().unwrap()).unwrap();
-    let output = tempfile::tempdir().unwrap();
-    let zip_path = output.path().join("incomplete.zip");
-    assert_eq!(
-        bundle::prepare_bundle(
-            &manifest,
-            &sha256(&manifest),
-            directory.path(),
-            &incomplete.metadata,
-            &zip_path,
-        )
-        .unwrap(),
-        ExitCode::from(3)
-    );
-    assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
+fn package_preparation_requires_independent_evidence_for_both_dlls() {
+    use DllEvidence::*;
+    let cases = [
+        (Undeclared, Some("cargo_target_missing")),
+        (Declared, Some("cargo_artifact_missing")),
+        (Built, Some("pe_verification_missing")),
+        (Verified, None),
+    ];
+    for (bridge, bridge_reason) in cases {
+        for (bootstrap, bootstrap_reason) in cases {
+            let case = format!("bridge={bridge:?}, bootstrap={bootstrap:?}");
+            // All five inert files are present. Only the evidence varies.
+            let (directory, mut fixture) = staged_fixture();
+            fixture.limit_dll_evidence(bridge, bootstrap);
+            let manifest = fixture.compose().unwrap_or_else(|e| panic!("{case}: {e}"));
+            let expected: Vec<_> = [
+                (NATIVE_BRIDGE_DLL_NAME, bridge_reason),
+                (BOOTSTRAP_DLL_NAME, bootstrap_reason),
+            ]
+            .into_iter()
+            .filter_map(|(file, reason)| reason.map(|reason| Blocker { file, reason }))
+            .collect();
+            assert_eq!(blockers(&manifest).unwrap(), expected, "{case}");
+
+            let bytes = serde_json::to_vec(&manifest).unwrap();
+            let digest = sha256(&bytes);
+            let output = tempfile::tempdir().unwrap();
+            let zip = output.path().join("prepared.zip");
+            let (coverage, status) = if expected.is_empty() {
+                (Coverage::AllRolesVerified, ExitCode::SUCCESS)
+            } else {
+                (Coverage::Incomplete, ExitCode::from(3))
+            };
+            assert_eq!(manifest.artifact_coverage, coverage, "{case}");
+            assert_eq!(
+                check_package_inputs(&bytes, &digest, directory.path()).unwrap(),
+                status,
+                "{case}"
+            );
+            assert_eq!(
+                bundle::prepare_bundle(&bytes, &digest, directory.path(), &fixture.metadata, &zip)
+                    .unwrap(),
+                status,
+                "{case}"
+            );
+            if expected.is_empty() {
+                assert!(zip.is_file(), "{case}");
+            } else {
+                assert_eq!(fs::read_dir(output.path()).unwrap().count(), 0, "{case}");
+            }
+        }
+    }
 }
 
 #[test]
